@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.ImageDecoder
 import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
@@ -43,6 +44,9 @@ object ImagePreviewPipeline {
         uri: Uri?,
         sampleDrawableRes: Int?
     ): Bitmap? = withContext(Dispatchers.IO) {
+        if (uri != null) {
+            decodeWithImageDecoder(context, uri, MAX_PREVIEW_EDGE_PX)?.let { return@withContext it }
+        }
         runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             if (uri != null) {
@@ -88,6 +92,9 @@ object ImagePreviewPipeline {
         sampleDrawableRes: Int?,
         maxEdgePx: Int = 4096
     ): Bitmap? = withContext(Dispatchers.IO) {
+        if (uri != null) {
+            decodeWithImageDecoder(context, uri, maxEdgePx)?.let { return@withContext it }
+        }
         runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             if (uri != null) {
@@ -117,6 +124,35 @@ object ImagePreviewPipeline {
             if (uri != null) ExifUtils.applyOrientation(context, uri, decoded) else decoded
         }.getOrNull()
     }
+
+    /**
+     * Primary decoder on API 28+ (`minSdk = 28`). Handles DNG/RAW, HEIF, AVIF, and WebP
+     * with automatic EXIF orientation handling and memory-safe target subsampling.
+     */
+    private fun decodeWithImageDecoder(
+        context: Context,
+        uri: Uri,
+        maxEdgePx: Int
+    ): Bitmap? = runCatching {
+        val source = ImageDecoder.createSource(context.contentResolver, uri)
+        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.isMutableRequired = false
+            val longest = max(info.size.width, info.size.height)
+            if (longest > maxEdgePx) {
+                val sample = calculateInSampleSize(info.size.width, info.size.height, maxEdgePx, maxEdgePx)
+                decoder.setTargetSampleSize(sample)
+            }
+        }.let { decoded ->
+            if (decoded.config != Bitmap.Config.ARGB_8888) {
+                decoded.copy(Bitmap.Config.ARGB_8888, false).also {
+                    if (it !== decoded) decoded.recycle()
+                }
+            } else {
+                decoded
+            }
+        }
+    }.getOrNull()
 
     /**
      * Renders an adjusted bitmap using EditParams. Used both for live preview and export.

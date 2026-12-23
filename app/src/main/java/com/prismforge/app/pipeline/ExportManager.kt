@@ -63,7 +63,7 @@ object ExportManager {
                 bitmap.compress(settings.format.toCompressFormat(), settings.quality, fos)
             }
 
-            if (settings.stripExif && settings.format == ExportFormat.JPEG) {
+            if (settings.stripExif && (settings.format == ExportFormat.JPEG || settings.format == ExportFormat.WEBP)) {
                 ExifUtils.stripExifInPlace(tempFile)
             }
 
@@ -130,7 +130,7 @@ object ExportManager {
                 bitmap.compress(settings.format.toCompressFormat(), settings.quality, fos)
             }
 
-            if (settings.stripExif && settings.format == ExportFormat.JPEG) {
+            if (settings.stripExif && (settings.format == ExportFormat.JPEG || settings.format == ExportFormat.WEBP)) {
                 ExifUtils.stripExifInPlace(tempFile)
             }
 

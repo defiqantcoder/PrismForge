@@ -17,9 +17,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -28,16 +32,26 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.height
 import com.prismforge.app.R
 import com.prismforge.app.model.LocalModelInfo
 import com.prismforge.app.model.PocketPalConnectionStatus
 import com.prismforge.app.model.PocketPalState
+import com.prismforge.app.pipeline.LocalModelRegistry
 import com.prismforge.app.ui.components.ConnectedStatusPill
 import com.prismforge.app.ui.components.ObsidianToggle
+import com.prismforge.app.ui.components.PrismPrimaryButton
 import com.prismforge.app.ui.components.StatusPill
 import com.prismforge.app.ui.theme.CardBorder
 import com.prismforge.app.ui.theme.CardSurface
@@ -49,6 +63,7 @@ import com.prismforge.app.ui.theme.OnSurface
 import com.prismforge.app.ui.theme.OnSurfaceVariant
 import com.prismforge.app.ui.theme.Primary
 import com.prismforge.app.ui.theme.SurfaceHigh
+import com.prismforge.app.ui.theme.SurfaceHighest
 import com.prismforge.app.ui.theme.VioletAccent
 
 @Composable
@@ -60,9 +75,23 @@ fun SettingsScreen(
     tiledInferenceEnabled: Boolean,
     stripExifByDefault: Boolean,
     previewUnfoldedLayout: Boolean,
+    hfTokenSet: Boolean,
+    hfTokenMasked: String,
+    hfTokenStatus: String,
+    hfTokenVerified: Boolean,
+    hfTokenError: Boolean,
+    hfTokenBusy: Boolean,
+    hfDownloadProgress: Float,
+    hfDownloadBytesLabel: String,
+    activeDownloadModelId: String?,
     onEndpointChange: (String) -> Unit,
     onTestConnection: () -> Unit,
     onPreviewFallbackDialog: () -> Unit,
+    onSaveHfToken: (String) -> Unit,
+    onVerifyHfToken: (String?) -> Unit,
+    onClearHfToken: () -> Unit,
+    onDownloadModel: (modelId: String, url: String) -> Unit,
+    onCancelModelDownload: () -> Unit,
     onImportModel: (String) -> Unit,
     onRemoveModel: (String) -> Unit,
     onGpuToggle: (Boolean) -> Unit,
@@ -72,6 +101,10 @@ fun SettingsScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var hfTokenInput by remember { mutableStateOf("") }
+    var showHfToken by remember { mutableStateOf(false) }
+    var downloadDialogModel by remember { mutableStateOf<LocalModelInfo?>(null) }
+    var downloadUrlInput by remember { mutableStateOf("") }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -217,7 +250,147 @@ fun SettingsScreen(
                 }
             }
 
-            // Section 2: On-Device Vision Models
+            // Section 2: Hugging Face Hub (Optional BYOK)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Hugging Face Hub (Optional BYOK)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = OnSurfaceVariant
+                )
+
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = CardSurface,
+                    border = BorderStroke(1.dp, CardBorder)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Access Token",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = OnSurface
+                            )
+                            val dotColor = when {
+                                hfTokenVerified -> OfflineDot
+                                hfTokenError -> ErrorColor
+                                hfTokenSet -> Primary
+                                else -> OnSurfaceVariant
+                            }
+                            StatusPill(
+                                label = hfTokenStatus,
+                                dotColor = dotColor,
+                                contentColor = if (hfTokenError) ErrorColor else OnSurface
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = hfTokenInput,
+                            onValueChange = { hfTokenInput = it },
+                            singleLine = true,
+                            placeholder = {
+                                Text(
+                                    text = if (hfTokenSet && hfTokenMasked.isNotEmpty()) {
+                                        hfTokenMasked
+                                    } else {
+                                        "hf_••••••••••••••••"
+                                    },
+                                    style = MonoSm,
+                                    color = OnSurfaceVariant
+                                )
+                            },
+                            textStyle = MonoSm.copy(color = OnSurface),
+                            visualTransformation = if (showHfToken) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            trailingIcon = {
+                                IconButton(onClick = { showHfToken = !showHfToken }) {
+                                    Icon(
+                                        imageVector = if (showHfToken) {
+                                            Icons.Outlined.VisibilityOff
+                                        } else {
+                                            Icons.Outlined.Visibility
+                                        },
+                                        contentDescription = if (showHfToken) "Hide token" else "Show token",
+                                        tint = OnSurfaceVariant
+                                    )
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = ObsidianBg,
+                                unfocusedContainerColor = ObsidianBg,
+                                focusedBorderColor = VioletAccent,
+                                unfocusedBorderColor = CardBorder,
+                                focusedTextColor = OnSurface,
+                                unfocusedTextColor = OnSurface
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            PrismPrimaryButton(
+                                text = "Save Key",
+                                onClick = {
+                                    onSaveHfToken(hfTokenInput)
+                                    hfTokenInput = ""
+                                },
+                                enabled = hfTokenInput.isNotBlank() && !hfTokenBusy,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(
+                                onClick = { onVerifyHfToken(hfTokenInput.ifBlank { null }) },
+                                enabled = (hfTokenInput.isNotBlank() || hfTokenSet) && !hfTokenBusy,
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, CardBorder),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = "Verify Token",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = OnSurface
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    hfTokenInput = ""
+                                    onClearHfToken()
+                                },
+                                enabled = hfTokenSet && !hfTokenBusy,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = "Clear Key",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (hfTokenSet) ErrorColor else OnSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "Stored encrypted via Android Keystore. Used only when you manually download models—never during photo editing.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = OnSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Section 3: On-Device Vision Models
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = "On-Device Vision Models (ONNX / LiteRT)",
@@ -233,50 +406,112 @@ fun SettingsScreen(
                 ) {
                     Column {
                         localModels.forEachIndexed { idx, model ->
-                            Row(
+                            val isDownloading = activeDownloadModelId == model.id
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(end = 12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = model.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = OnSurface
+                                        )
+                                        Text(
+                                            text = model.metaLine,
+                                            style = MonoSm,
+                                            color = OnSurfaceVariant
+                                        )
+                                    }
                                     Text(
-                                        text = model.name,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = OnSurface
-                                    )
-                                    Text(
-                                        text = model.metaLine,
-                                        style = MonoSm,
-                                        color = OnSurfaceVariant
+                                        text = model.statusLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (model.isReady) OfflineDot else Primary
                                     )
                                 }
-                                Text(
-                                    text = model.statusLabel,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (model.isReady) OfflineDot else Primary
-                                )
-                                TextButton(
-                                    onClick = {
-                                        if (model.statusLabel == "Installed") {
-                                            onRemoveModel(model.id)
-                                        } else {
-                                            onImportModel(model.id)
-                                        }
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        text = if (model.statusLabel == "Installed") "Remove" else "Import",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (model.statusLabel == "Installed") ErrorColor else Primary
+
+                                if (isDownloading) {
+                                    LinearProgressIndicator(
+                                        progress = { hfDownloadProgress },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(CircleShape),
+                                        color = VioletAccent,
+                                        trackColor = SurfaceHighest
                                     )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = hfDownloadBytesLabel,
+                                            style = MonoSm,
+                                            color = OnSurfaceVariant
+                                        )
+                                        TextButton(
+                                            onClick = onCancelModelDownload,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = "Cancel",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ErrorColor
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                downloadUrlInput = ""
+                                                downloadDialogModel = model
+                                            },
+                                            enabled = activeDownloadModelId == null,
+                                            shape = CircleShape,
+                                            border = BorderStroke(1.dp, CardBorder),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = "Download",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = OnSurface
+                                            )
+                                        }
+
+                                        TextButton(
+                                            onClick = {
+                                                if (model.statusLabel == "Installed") {
+                                                    onRemoveModel(model.id)
+                                                } else {
+                                                    onImportModel(model.id)
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = if (model.statusLabel == "Installed") "Remove" else "Import",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (model.statusLabel == "Installed") ErrorColor else Primary
+                                            )
+                                        }
+                                    }
                                 }
                             }
                             if (idx < localModels.lastIndex) {
@@ -290,7 +525,11 @@ fun SettingsScreen(
                     Text(
                         text = modelImportFeedback,
                         style = MonoSm,
-                        color = OfflineDot
+                        color = if (modelImportFeedback.startsWith("Downloaded") || modelImportFeedback.startsWith("Installed")) {
+                            OfflineDot
+                        } else {
+                            OnSurfaceVariant
+                        }
                     )
                 }
             }
@@ -349,13 +588,77 @@ fun SettingsScreen(
                 border = BorderStroke(1.dp, CardBorder)
             ) {
                 Text(
-                    text = "Zero cloud APIs, analytics, or content filters are bundled. Phase 4 drops in OpenCV for Android and ONNX/LiteRT model weights.",
+                    text = "Zero cloud APIs, analytics, or content filters are bundled. External HTTPS is allowed only when you manually tap Verify Token or Download in Settings.",
                     style = MaterialTheme.typography.bodySmall,
                     color = OnSurfaceVariant,
                     modifier = Modifier.padding(12.dp)
                 )
             }
         }
+    }
+
+    val targetModel = downloadDialogModel
+    if (targetModel != null) {
+        val spec = LocalModelRegistry.supportedModels.firstOrNull { it.id == targetModel.id }
+        AlertDialog(
+            onDismissRequest = { downloadDialogModel = null },
+            containerColor = CardSurface,
+            title = {
+                Text(
+                    text = "Download ${targetModel.name}",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = OnSurface
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Paste a direct HTTPS URL from huggingface.co ending in /resolve/main/…. Saved locally as ${spec?.fileName ?: targetModel.id}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = OnSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = downloadUrlInput,
+                        onValueChange = { downloadUrlInput = it },
+                        singleLine = true,
+                        placeholder = {
+                            Text(
+                                text = "https://huggingface.co/owner/repo/resolve/main/${spec?.fileName ?: "model.onnx"}",
+                                style = MonoSm,
+                                color = OnSurfaceVariant
+                            )
+                        },
+                        textStyle = MonoSm.copy(color = OnSurface),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = ObsidianBg,
+                            unfocusedContainerColor = ObsidianBg,
+                            focusedBorderColor = VioletAccent,
+                            unfocusedBorderColor = CardBorder,
+                            focusedTextColor = OnSurface,
+                            unfocusedTextColor = OnSurface
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                PrismPrimaryButton(
+                    text = "Download",
+                    onClick = {
+                        onDownloadModel(targetModel.id, downloadUrlInput)
+                        downloadDialogModel = null
+                    },
+                    enabled = downloadUrlInput.isNotBlank(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { downloadDialogModel = null }) {
+                    Text("Cancel", color = OnSurfaceVariant)
+                }
+            }
+        )
     }
 }
 

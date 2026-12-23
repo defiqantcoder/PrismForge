@@ -24,9 +24,35 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            val keystorePath = System.getenv("KEYSTORE_PATH")
+            val keystorePassword = System.getenv("KEYSTORE_PASSWORD")
+            val keyAliasValue = System.getenv("KEY_ALIAS")
+            val keyPasswordValue = System.getenv("KEY_PASSWORD")
+            if (
+                !keystorePath.isNullOrBlank() &&
+                !keystorePassword.isNullOrBlank() &&
+                !keyAliasValue.isNullOrBlank() &&
+                !keyPasswordValue.isNullOrBlank() &&
+                file(keystorePath).exists()
+            ) {
+                storeFile = file(keystorePath)
+                storePassword = keystorePassword
+                keyAlias = keyAliasValue
+                keyPassword = keyPasswordValue
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            val releaseConfig = signingConfigs.getByName("release")
+            if (releaseConfig.storeFile != null) {
+                signingConfig = releaseConfig
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -44,6 +70,10 @@ android {
         buildConfig = true
     }
 
+    androidResources {
+        noCompress += listOf("onnx", "tflite")
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -59,6 +89,8 @@ kotlin {
 
 dependencies {
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.core.splashscreen)
+    implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
@@ -80,10 +112,11 @@ dependencies {
     // Strictly scoped to optional loopback requests (http://127.0.0.1:8080/v1) for PocketPal AI.
     implementation(libs.okhttp)
 
-    // Phase 4 integration placeholders (uncomment when native SDKs & quantized weights are bundled):
-    // implementation(project(":opencv"))                    // OpenCV for Android (CIELAB CLAHE pipeline)
-    // implementation(libs.onnxruntime.android)              // ONNX Runtime Mobile (NAFNet / Real-ESRGAN)
-    // implementation(libs.google.litert)                    // LiteRT / TFLite GPU/NPU delegate (Zero-DCE)
+    // On-device native inference runtimes (Phase 4 — 100% offline execution).
+    // implementation(project(":opencv"))                    // Optional OpenCV for Android module
+    implementation(libs.onnxruntime.android)                 // ONNX Runtime Mobile (NAFNet / Real-ESRGAN)
+    implementation(libs.google.litert)                       // LiteRT runtime (Zero-DCE)
+    implementation(libs.google.litert.gpu)                   // LiteRT optional GPU delegate
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

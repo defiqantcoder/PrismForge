@@ -53,6 +53,12 @@ fun PrismForgeNavHost(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
             viewModel.loadPickedUri(uri)
             navController.navigate(Routes.EDITOR) {
                 launchSingleTop = true
@@ -186,9 +192,23 @@ fun PrismForgeNavHost(
                     tiledInferenceEnabled = uiState.tiledInferenceEnabled,
                     stripExifByDefault = uiState.exportSettings.stripExif,
                     previewUnfoldedLayout = uiState.previewUnfoldedLayout,
+                    hfTokenSet = uiState.hfTokenSet,
+                    hfTokenMasked = uiState.hfTokenMasked,
+                    hfTokenStatus = uiState.hfTokenStatus,
+                    hfTokenVerified = uiState.hfTokenVerified,
+                    hfTokenError = uiState.hfTokenError,
+                    hfTokenBusy = uiState.hfTokenBusy,
+                    hfDownloadProgress = uiState.hfDownloadProgress,
+                    hfDownloadBytesLabel = uiState.hfDownloadBytesLabel,
+                    activeDownloadModelId = uiState.activeDownloadModelId,
                     onEndpointChange = viewModel::updatePocketPalEndpoint,
                     onTestConnection = viewModel::pingPocketPal,
                     onPreviewFallbackDialog = viewModel::showFallbackPreviewDialog,
+                    onSaveHfToken = viewModel::saveHfToken,
+                    onVerifyHfToken = viewModel::verifyHfToken,
+                    onClearHfToken = viewModel::clearHfToken,
+                    onDownloadModel = viewModel::downloadLocalModel,
+                    onCancelModelDownload = viewModel::cancelModelDownload,
                     onImportModel = { modelId ->
                         pendingModelImportId = modelId
                         modelPickerLauncher.launch(arrayOf("*/*"))

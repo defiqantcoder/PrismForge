@@ -5,7 +5,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,18 +19,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -45,10 +50,15 @@ import com.prismforge.app.ui.theme.MonoXs
 import com.prismforge.app.ui.theme.ObsidianBg
 import com.prismforge.app.ui.theme.OnSurface
 import com.prismforge.app.ui.theme.SurfaceLowest
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Interactive Before/After split comparison canvas with optional live RGB histogram overlay.
+ * Interactive Before/After split comparison canvas supporting:
+ * - Single-finger horizontal drag to slide the BEFORE / AFTER divider
+ * - Multi-touch pinch-to-zoom (`1f..5f`) and drag-to-pan when zoomed in
+ * - Double-tap toggle between `1x` fit and `2x` detail zoom
+ * - Optional live RGB histogram overlay
  */
 @Composable
 fun BeforeAfterCanvas(
@@ -65,26 +75,70 @@ fun BeforeAfterCanvas(
     afterLabelBorderColor: Color = CardBorder
 ) {
     var containerWidthPx by remember { mutableIntStateOf(1) }
+    var containerHeightPx by remember { mutableIntStateOf(1) }
+    var scale by remember { mutableFloatStateOf(1f) }
+    var panOffset by remember { mutableStateOf(Offset.Zero) }
+
     val clampedSplit = splitPosition.coerceIn(0.05f, 0.95f)
+
+    fun clampPan(offset: Offset, currentScale: Float): Offset {
+        if (currentScale <= 1.01f) return Offset.Zero
+        val maxX = ((currentScale - 1f) * containerWidthPx) / 2f
+        val maxY = ((currentScale - 1f) * containerHeightPx) / 2f
+        return Offset(
+            x = offset.x.coerceIn(-maxX, maxX),
+            y = offset.y.coerceIn(-maxY, maxY)
+        )
+    }
 
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
             .background(SurfaceLowest)
             .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
-            .onSizeChanged { containerWidthPx = it.width.coerceAtLeast(1) }
-            .then(
-                if (compareEnabled) {
-                    Modifier.pointerInput(containerWidthPx) {
-                        detectHorizontalDragGestures { change, _ ->
-                            change.consume()
-                            val fraction = change.position.x / containerWidthPx.toFloat()
-                            onSplitChange(fraction)
+            .onSizeChanged {
+                containerWidthPx = it.width.coerceAtLeast(1)
+                containerHeightPx = it.height.coerceAtLeast(1)
+            }
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        if (scale > 1.05f) {
+                            scale = 1f
+                            panOffset = Offset.Zero
+                        } else {
+                            scale = 2f
                         }
                     }
-                } else Modifier
-            )
+                )
+            }
+            .pointerInput(compareEnabled, containerWidthPx, containerHeightPx) {
+                detectTransformGestures { centroid, pan, zoom, _ ->
+                    val nearDivider = compareEnabled &&
+                        abs(centroid.x - containerWidthPx * clampedSplit) <= 64f
+
+                    if (zoom != 1f) {
+                        val nextScale = (scale * zoom).coerceIn(1f, 5f)
+                        scale = nextScale
+                        panOffset = clampPan(panOffset + pan, nextScale)
+                    } else if (scale > 1.01f && !nearDivider) {
+                        panOffset = clampPan(panOffset + pan, scale)
+                    } else if (compareEnabled) {
+                        val deltaFrac = pan.x / containerWidthPx.toFloat()
+                        onSplitChange((clampedSplit + deltaFrac).coerceIn(0.05f, 0.95f))
+                    }
+                }
+            }
     ) {
+        val zoomModifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationX = panOffset.x
+                translationY = panOffset.y
+            }
+
         val afterBmp = adjustedBitmap ?: originalBitmap
         if (afterBmp != null) {
             val afterImage = remember(afterBmp) { afterBmp.asImageBitmap() }
@@ -92,16 +146,13 @@ fun BeforeAfterCanvas(
                 bitmap = afterImage,
                 contentDescription = "Enhanced photo preview",
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                modifier = zoomModifier
             )
         }
 
         if (compareEnabled && originalBitmap != null) {
             val beforeImage = remember(originalBitmap) { originalBitmap.asImageBitmap() }
-            Image(
-                bitmap = beforeImage,
-                contentDescription = "Original photo before edits",
-                contentScale = ContentScale.Crop,
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .drawWithContent {
@@ -109,7 +160,14 @@ fun BeforeAfterCanvas(
                             this@drawWithContent.drawContent()
                         }
                     }
-            )
+            ) {
+                Image(
+                    bitmap = beforeImage,
+                    contentDescription = "Original photo before edits",
+                    contentScale = ContentScale.Crop,
+                    modifier = zoomModifier
+                )
+            }
 
             // Vertical split divider line & thumb pill
             val lineX = (containerWidthPx * clampedSplit).roundToInt()
@@ -155,6 +213,24 @@ fun BeforeAfterCanvas(
                     .padding(horizontal = 8.dp, vertical = 3.dp)
             ) {
                 Text(text = afterLabel, style = MonoXs, color = OnSurface)
+            }
+        }
+
+        if (scale > 1.05f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(10.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xCC0D0E12))
+                    .border(1.dp, CardBorder, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 7.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = String.format(java.util.Locale.US, "%.1fx", scale),
+                    style = MonoXs,
+                    color = OnSurface
+                )
             }
         }
 

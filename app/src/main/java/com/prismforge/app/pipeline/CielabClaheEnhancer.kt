@@ -229,7 +229,10 @@ object LabColorMath {
  *
  * Implements [ColorEnhancer] so OpenCV native bindings can be swapped in transparently later.
  */
-class CielabClaheEnhancer : ColorEnhancer {
+class CielabClaheEnhancer(
+    private val nafnetDenoiser: OnnxNafnetDenoiser? = null,
+    private val zeroDceRunner: LiteRtZeroDceRunner? = null
+) : ColorEnhancer {
 
     override val id: String = "cielab-clahe-v1"
 
@@ -306,10 +309,14 @@ class CielabClaheEnhancer : ColorEnhancer {
         val contrastFactor = 1f + (params.contrast / 100f) * 0.38f + (params.clarity / 100f) * 0.12f
         val dehazeDeepen = (params.dehaze / 100f) * 8f
 
-        // Compute mean scene luminance to drive automatic Zero-DCE low-light curve recovery
+        // Compute mean scene luminance to drive automatic Zero-DCE low-light curve recovery.
+        // Uses LiteRT `zero_dce.tflite` when installed in filesDir/models/, otherwise pure-Kotlin curve.
         val meanL = if (count > 0) (lOrig.sum() / count) else 50f
-        val zeroDceAlpha = if (params.enhancementStrength > 0) {
-            LowLightDenoiseStage.autoZeroDceAlpha(meanL) * (params.enhancementStrength / 100f)
+        val zeroDceAlpha = if (params.enhancementStrength > 0 && meanL < 50f) {
+            val strengthScale = params.enhancementStrength / 100f
+            val predictedAlpha = zeroDceRunner?.estimateCurveAlpha(source)
+                ?: LowLightDenoiseStage.autoZeroDceAlpha(meanL)
+            predictedAlpha * strengthScale
         } else 0f
 
         val warmthShift = (params.warmth / 100f) * 14f
@@ -351,9 +358,11 @@ class CielabClaheEnhancer : ColorEnhancer {
         val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         result.setPixels(outPixels, 0, width, 0, 0, width, height)
 
-        // Optional edge-preserving bilateral denoise pass (fallback until NAFNet ONNX is installed)
+        // Use ONNX NAFNet tiled inference when `nafnet_denoise.onnx` is installed in filesDir/models/,
+        // falling back cleanly to edge-preserving bilateral denoise if missing or unsupported.
         val denoised = if (params.denoise > 0) {
-            val d = LowLightDenoiseStage.applyDenoise(result, params.denoise)
+            val d = nafnetDenoiser?.denoiseBlockingOrNull(result, params.denoise)
+                ?: LowLightDenoiseStage.applyDenoise(result, params.denoise)
             if (d !== result) result.recycle()
             d
         } else {

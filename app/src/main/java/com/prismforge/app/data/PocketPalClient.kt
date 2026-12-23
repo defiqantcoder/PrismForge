@@ -197,7 +197,7 @@ class PocketPalClient {
         val scheme = uri.scheme?.lowercase() ?: return null
         if (scheme != "http" && scheme != "https") return null
         val host = uri.host?.lowercase() ?: return null
-        if (host != "127.0.0.1" && host != "localhost") return null
+        if (host != "127.0.0.1" && host != "localhost" && host != "::1" && host != "[::1]") return null
         return trimmed
     }
 

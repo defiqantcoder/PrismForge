@@ -17,6 +17,7 @@ class PocketPalClientTest {
     fun `allows strictly local loopback URLs`() {
         assertTrue(client.isLoopbackUrl("http://127.0.0.1:8080/v1"))
         assertTrue(client.isLoopbackUrl("http://localhost:8080/v1"))
+        assertTrue(client.isLoopbackUrl("http://[::1]:8080/v1"))
         assertTrue(client.isLoopbackUrl("https://127.0.0.1:8443/v1"))
     }
 

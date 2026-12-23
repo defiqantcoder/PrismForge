@@ -7,9 +7,16 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.prismforge.app.data.ExifUtils
+import com.prismforge.app.data.HfDownloadResult
+import com.prismforge.app.data.HfTokenStore
+import com.prismforge.app.data.HfVerifyResult
+import com.prismforge.app.data.HistoryStore
+import com.prismforge.app.data.HuggingFaceModelClient
+import com.prismforge.app.data.PersistedPhotoRecord
 import com.prismforge.app.data.PocketPalClient
 import com.prismforge.app.data.PocketPalResult
 import com.prismforge.app.data.SampleGallery
+import com.prismforge.app.data.UserPreferencesRepository
 import com.prismforge.app.model.AdjustSubTab
 import com.prismforge.app.model.AutoEnhanceToggles
 import com.prismforge.app.model.EditParams
@@ -29,11 +36,16 @@ import com.prismforge.app.pipeline.CielabClaheEnhancer
 import com.prismforge.app.pipeline.ColorEnhancer
 import com.prismforge.app.pipeline.ExportManager
 import com.prismforge.app.pipeline.ImagePreviewPipeline
+import com.prismforge.app.pipeline.LiteRtZeroDceRunner
 import com.prismforge.app.pipeline.LocalModelRegistry
+import com.prismforge.app.pipeline.OnnxNafnetDenoiser
+import com.prismforge.app.pipeline.OnnxSessionCache
+import com.prismforge.app.pipeline.OnnxTiledUpscaler
 import com.prismforge.app.pipeline.TileProcessor
 import com.prismforge.app.pipeline.TiledSharpenUpscaler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -93,13 +105,43 @@ data class EditorUiState(
     val modelImportFeedback: String? = null,
     val gpuAccelerationEnabled: Boolean = true,
     val tiledInferenceEnabled: Boolean = true,
-    val previewUnfoldedLayout: Boolean = false
+    val previewUnfoldedLayout: Boolean = false,
+
+    // Optional BYOK Hugging Face Model Hub (encrypted via Android Keystore)
+    val hfTokenSet: Boolean = false,
+    val hfTokenMasked: String = "",
+    val hfTokenStatus: String = "Not Set",
+    val hfTokenVerified: Boolean = false,
+    val hfTokenError: Boolean = false,
+    val hfTokenBusy: Boolean = false,
+    val hfDownloadProgress: Float = 0f,
+    val hfDownloadBytesLabel: String = "",
+    val activeDownloadModelId: String? = null
 )
 
 class MainEditorViewModel(application: Application) : AndroidViewModel(application) {
 
     private val pocketPalClient = PocketPalClient()
-    private val colorEnhancer: ColorEnhancer = CielabClaheEnhancer()
+    private val hfTokenStore = HfTokenStore(application)
+    private val hfModelClient = HuggingFaceModelClient()
+    private val historyStore = HistoryStore(java.io.File(application.filesDir, HistoryStore.DIR_NAME))
+    private val preferencesRepository = UserPreferencesRepository(application)
+    private var activePhotoId: String = SampleGallery.items.first().id
+    private var modelDownloadJob: Job? = null
+    private val onnxSessionCache = OnnxSessionCache()
+    private val nafnetDenoiser = OnnxNafnetDenoiser(
+        context = application,
+        sessionCache = onnxSessionCache,
+        useHardwareAccelerationProvider = { _uiState.value.gpuAccelerationEnabled }
+    )
+    private val zeroDceRunner = LiteRtZeroDceRunner(
+        context = application,
+        useHardwareAccelerationProvider = { _uiState.value.gpuAccelerationEnabled }
+    )
+    private val colorEnhancer: ColorEnhancer = CielabClaheEnhancer(
+        nafnetDenoiser = nafnetDenoiser,
+        zeroDceRunner = zeroDceRunner
+    )
     private val undoStack = ArrayDeque<EditParams>()
     private val redoStack = ArrayDeque<EditParams>()
 
@@ -111,8 +153,53 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
 
     init {
         val models = LocalModelRegistry.inspectModels(application)
-        _uiState.update { it.copy(localModels = models) }
-        val initialPhoto = SampleGallery.items.first()
+        val hasSavedHfToken = hfTokenStore.hasToken()
+        val maskedHfToken = if (hasSavedHfToken) {
+            HfTokenStore.maskToken(hfTokenStore.readToken())
+        } else {
+            ""
+        }
+        val persistedPhotos = historyStore.loadRecentPhotos().mapIndexed { idx, record ->
+            historyStore.toGalleryPhoto(record, sortOrder = idx - 100)
+        }
+        val combinedRecent = if (persistedPhotos.isNotEmpty()) {
+            persistedPhotos + SampleGallery.items
+        } else {
+            SampleGallery.items
+        }
+        _uiState.update {
+            it.copy(
+                localModels = models,
+                recentPhotos = combinedRecent,
+                hfTokenSet = hasSavedHfToken,
+                hfTokenMasked = maskedHfToken,
+                hfTokenStatus = if (hasSavedHfToken) "Saved" else "Not Set"
+            )
+        }
+
+        // Observe persisted DataStore preferences immediately on cold start.
+        viewModelScope.launch {
+            preferencesRepository.preferencesFlow.collect { prefs ->
+                _uiState.update { state ->
+                    state.copy(
+                        gpuAccelerationEnabled = prefs.gpuAccelerationEnabled,
+                        tiledInferenceEnabled = prefs.tiledInferenceEnabled,
+                        previewUnfoldedLayout = prefs.previewUnfoldedLayout,
+                        pocketPalState = state.pocketPalState.copy(
+                            endpointUrl = prefs.pocketPalEndpointUrl
+                        ),
+                        exportSettings = state.exportSettings.copy(
+                            format = prefs.lastExportFormat,
+                            quality = prefs.lastExportQuality,
+                            stripExif = prefs.stripExifByDefault,
+                            keepSrgb = prefs.keepSrgbByDefault
+                        )
+                    )
+                }
+            }
+        }
+
+        val initialPhoto = combinedRecent.first()
         loadGalleryPhoto(initialPhoto)
     }
 
@@ -127,14 +214,16 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
             val fallbackW = bitmap?.width ?: 4032
             val fallbackH = bitmap?.height ?: 3024
             val metadata = ExifUtils.readMetadata(context, uri, fallbackW, fallbackH)
+            val photoId = "uri_${uri}"
+            val mp = ((metadata.width.toLong() * metadata.height.toLong()) / 1_000_000f).coerceAtLeast(1f)
 
             val newGalleryItem = GalleryPhoto(
-                id = "uri_${uri.hashCode()}",
+                id = photoId,
                 fileName = metadata.fileName,
                 formatBadge = metadata.formatLabel.take(4),
                 resolutionLabel = metadata.megapixelsLabel.replace(" ", ""),
                 relativeDate = "Just now",
-                megapixels = ((metadata.width.toLong() * metadata.height.toLong()) / 1_000_000f).coerceAtLeast(1f),
+                megapixels = mp,
                 sortOrder = -1,
                 width = metadata.width,
                 height = metadata.height,
@@ -143,9 +232,25 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 uri = uri
             )
 
+            activePhotoId = photoId
+            historyStore.upsertRecentPhoto(
+                PersistedPhotoRecord(
+                    id = photoId,
+                    fileName = metadata.fileName,
+                    uriString = uri.toString(),
+                    width = metadata.width,
+                    height = metadata.height,
+                    formatBadge = newGalleryItem.formatBadge,
+                    exifSummary = metadata.exifSummary,
+                    lastEditedEpochMs = System.currentTimeMillis(),
+                    megapixels = mp
+                )
+            )
+
             resetStacksWithInitialSnapshots(metadata, EditParams.Default)
+            persistCurrentSnapshots()
             _uiState.update { state ->
-                val deduped = state.recentPhotos.filterNot { it.uri == uri }
+                val deduped = state.recentPhotos.filterNot { it.uri == uri || it.id == photoId }
                 state.copy(
                     selectedUri = uri,
                     selectedSampleRes = null,
@@ -167,6 +272,27 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
     fun loadGalleryPhoto(photo: GalleryPhoto) {
         val context = getApplication<Application>()
         viewModelScope.launch {
+            val bitmap = ImagePreviewPipeline.decodePreviewBitmap(
+                context = context,
+                uri = photo.uri,
+                sampleDrawableRes = photo.sampleDrawableRes
+            )
+
+            // Handle revoked or deleted persisted URI gracefully without crashing.
+            if (bitmap == null && photo.uri != null) {
+                historyStore.removeRecentPhoto(photo.id)
+                val fallbackSample = SampleGallery.items.first()
+                _uiState.update { state ->
+                    state.copy(
+                        recentPhotos = state.recentPhotos.filterNot { it.id == photo.id },
+                        exportFeedbackMessage = "Photo permission expired or file was moved."
+                    )
+                }
+                loadGalleryPhoto(fallbackSample)
+                return@launch
+            }
+
+            activePhotoId = photo.id
             val metadata = PhotoMetadata(
                 fileName = photo.fileName,
                 width = photo.width,
@@ -174,19 +300,32 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 exifSummary = photo.exifSummary,
                 formatLabel = photo.formatBadge
             )
-            val initialParams = if (photo.id == "sample_coast") {
-                EditParams.AutoEnhancePreset
+
+            val savedStack = historyStore.loadSnapshotStack(photo.id)
+            val initialParams = if (savedStack != null) {
+                val activeSnap = savedStack.snapshots.firstOrNull { it.id == savedStack.activeSnapshotId }
+                    ?: savedStack.snapshots.first()
+                undoStack.clear()
+                redoStack.clear()
+                _uiState.update {
+                    it.copy(
+                        snapshots = savedStack.snapshots,
+                        activeSnapshotId = activeSnap.id,
+                        canUndo = false,
+                        canRedo = false
+                    )
+                }
+                activeSnap.params
             } else {
-                EditParams.AutoEnhancePreset.copy(enhancementStrength = 52)
+                val defaults = if (photo.id == "sample_coast") {
+                    EditParams.AutoEnhancePreset
+                } else {
+                    EditParams.AutoEnhancePreset.copy(enhancementStrength = 52)
+                }
+                resetStacksWithInitialSnapshots(metadata, defaults)
+                defaults
             }
 
-            val bitmap = ImagePreviewPipeline.decodePreviewBitmap(
-                context = context,
-                uri = photo.uri,
-                sampleDrawableRes = photo.sampleDrawableRes
-            )
-
-            resetStacksWithInitialSnapshots(metadata, initialParams)
             _uiState.update { state ->
                 state.copy(
                     selectedUri = photo.uri,
@@ -338,6 +477,8 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun toggleAutoFeature(feature: String) {
+        val previousParams = _uiState.value.editParams
+        pushUndo(previousParams)
         _uiState.update { state ->
             val current = state.autoEnhanceToggles
             val updated = when (feature) {
@@ -353,7 +494,6 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 vibrance = if (feature == "color") (if (updated.colorPop) 22 else 0) else state.editParams.vibrance,
                 denoise = if (feature == "denoise") (if (updated.denoise) 18 else 0) else state.editParams.denoise
             )
-            pushUndo(state.editParams)
             state.copy(
                 autoEnhanceToggles = updated,
                 editParams = nextParams,
@@ -396,6 +536,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 canRedo = redoStack.isNotEmpty()
             )
         }
+        persistCurrentSnapshots()
         _uiState.value.originalPreview?.let { recomputePreviewAndHistogram(it, snapshot.params) }
     }
 
@@ -448,6 +589,15 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 snapshots = (listOf(snap) + state.snapshots).take(20),
                 activeSnapshotId = snap.id
             )
+        }
+        persistCurrentSnapshots()
+    }
+
+    private fun persistCurrentSnapshots() {
+        val current = _uiState.value
+        val photoId = activePhotoId
+        viewModelScope.launch(Dispatchers.IO) {
+            historyStore.saveSnapshotStack(photoId, current.snapshots, current.activeSnapshotId)
         }
     }
 
@@ -513,7 +663,13 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         val engine = _uiState.value.selectedUpscaleEngine
         val sourceBitmap = _uiState.value.adjustedPreview ?: _uiState.value.originalPreview ?: return
         val dims = _uiState.value.metadata.dimensionsLabel
-        val upscaler = TiledSharpenUpscaler(engine)
+        val upscaler = OnnxTiledUpscaler(
+            context = getApplication(),
+            engine = engine,
+            sessionCache = onnxSessionCache,
+            useHardwareAccelerationProvider = { _uiState.value.gpuAccelerationEnabled }
+        )
+        val usingNativeWeights = upscaler.hasInstalledWeights()
 
         // Cap preview output edge so 4x tiled processing stays memory-safe on UI thread.
         val effectiveScale = when {
@@ -531,6 +687,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 tileSize = TileProcessor.DEFAULT_TILE_SIZE,
                 overlap = TileProcessor.DEFAULT_OVERLAP
             )
+            val backendLabel = if (usingNativeWeights) "ONNX Runtime" else "fallback sharpen"
             _uiState.update {
                 it.copy(
                     processingState = ProcessingState(
@@ -540,7 +697,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                         currentTile = 0,
                         totalTiles = tiles.size,
                         elapsedLabel = "0.0s",
-                        description = "Processing ${engine.title} across $dims px in memory-safe 512px tiles."
+                        description = "Processing ${engine.title} ($backendLabel) across $dims px in memory-safe 512px tiles."
                     )
                 )
             }
@@ -568,7 +725,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                         }
                     },
                     transform = { tile, _ ->
-                        if (effectiveScale == 1 && engine.scaleFactor > 1) {
+                        if (effectiveScale == 1 && engine.scaleFactor > 1 && !usingNativeWeights) {
                             TiledSharpenUpscaler.applyUnsharpMask(tile, 0.50f)
                         } else {
                             upscaler.upscaleTile(tile)
@@ -621,6 +778,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 pocketPalState = it.pocketPalState.copy(endpointUrl = url, lastError = null)
             )
         }
+        viewModelScope.launch { preferencesRepository.setPocketPalEndpointUrl(url) }
     }
 
     fun pingPocketPal() {
@@ -722,20 +880,25 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
 
     fun updateExportFormat(format: ExportFormat) {
         _uiState.update { it.copy(exportSettings = it.exportSettings.copy(format = format)) }
+        viewModelScope.launch { preferencesRepository.setLastExportFormat(format) }
     }
 
     fun updateExportQuality(quality: Int) {
+        val clamped = quality.coerceIn(50, 100)
         _uiState.update {
-            it.copy(exportSettings = it.exportSettings.copy(quality = quality.coerceIn(50, 100)))
+            it.copy(exportSettings = it.exportSettings.copy(quality = clamped))
         }
+        viewModelScope.launch { preferencesRepository.setLastExportQuality(clamped) }
     }
 
     fun toggleStripExif(enabled: Boolean) {
         _uiState.update { it.copy(exportSettings = it.exportSettings.copy(stripExif = enabled)) }
+        viewModelScope.launch { preferencesRepository.setStripExifByDefault(enabled) }
     }
 
     fun toggleKeepSrgb(enabled: Boolean) {
         _uiState.update { it.copy(exportSettings = it.exportSettings.copy(keepSrgb = enabled)) }
+        viewModelScope.launch { preferencesRepository.setKeepSrgbByDefault(enabled) }
     }
 
     fun saveExportToDevice() {
@@ -812,14 +975,17 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
 
     fun toggleGpuAcceleration(enabled: Boolean) {
         _uiState.update { it.copy(gpuAccelerationEnabled = enabled) }
+        viewModelScope.launch { preferencesRepository.setGpuAccelerationEnabled(enabled) }
     }
 
     fun toggleTiledInference(enabled: Boolean) {
         _uiState.update { it.copy(tiledInferenceEnabled = enabled) }
+        viewModelScope.launch { preferencesRepository.setTiledInferenceEnabled(enabled) }
     }
 
     fun togglePreviewUnfoldedLayout(enabled: Boolean) {
         _uiState.update { it.copy(previewUnfoldedLayout = enabled) }
+        viewModelScope.launch { preferencesRepository.setPreviewUnfoldedLayout(enabled) }
     }
 
     fun importLocalModel(modelId: String, sourceUri: Uri) {
@@ -827,6 +993,10 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(modelImportFeedback = "Importing local model weights…") }
         viewModelScope.launch {
             val result = LocalModelRegistry.importModelFromUri(context, sourceUri, modelId)
+            result.onSuccess { file ->
+                onnxSessionCache.invalidateByPath(file.absolutePath)
+                if (modelId == "zero_dce") zeroDceRunner.invalidate()
+            }
             val refreshed = LocalModelRegistry.inspectModels(context)
             _uiState.update {
                 it.copy(
@@ -842,6 +1012,12 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
 
     fun removeLocalModel(modelId: String) {
         val context = getApplication<Application>()
+        val spec = LocalModelRegistry.supportedModels.firstOrNull { it.id == modelId }
+        spec?.let {
+            val file = java.io.File(java.io.File(context.filesDir, LocalModelRegistry.ASSETS_MODELS_DIR), it.fileName)
+            onnxSessionCache.invalidateByPath(file.absolutePath)
+            if (modelId == "zero_dce") zeroDceRunner.invalidate()
+        }
         val removed = LocalModelRegistry.removePrivateModel(context, modelId)
         val refreshed = LocalModelRegistry.inspectModels(context)
         _uiState.update {
@@ -852,9 +1028,190 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // --- Optional BYOK Hugging Face Hub (encrypted via Android Keystore) ---
+
+    fun saveHfToken(rawToken: String) {
+        val trimmed = rawToken.trim()
+        if (trimmed.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    hfTokenStatus = "Enter a valid hf_ token first",
+                    hfTokenVerified = false,
+                    hfTokenError = true
+                )
+            }
+            return
+        }
+
+        val saved = hfTokenStore.saveToken(trimmed)
+        if (saved) {
+            _uiState.update {
+                it.copy(
+                    hfTokenSet = true,
+                    hfTokenMasked = HfTokenStore.maskToken(trimmed),
+                    hfTokenStatus = "Saved",
+                    hfTokenVerified = false,
+                    hfTokenError = false
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    hfTokenStatus = "Failed to encrypt key",
+                    hfTokenVerified = false,
+                    hfTokenError = true
+                )
+            }
+        }
+    }
+
+    fun verifyHfToken(candidateToken: String? = null) {
+        val tokenToTest = candidateToken?.trim()?.takeIf { it.isNotEmpty() }
+            ?: hfTokenStore.readToken()
+        if (tokenToTest.isNullOrBlank()) {
+            _uiState.update {
+                it.copy(
+                    hfTokenStatus = "Not Set",
+                    hfTokenVerified = false,
+                    hfTokenError = true
+                )
+            }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                hfTokenBusy = true,
+                hfTokenStatus = "Verifying…",
+                hfTokenError = false
+            )
+        }
+
+        viewModelScope.launch {
+            when (val result = hfModelClient.verifyToken(tokenToTest)) {
+                is HfVerifyResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            hfTokenBusy = false,
+                            hfTokenVerified = true,
+                            hfTokenError = false,
+                            hfTokenStatus = "Verified (@${result.username})"
+                        )
+                    }
+                }
+
+                is HfVerifyResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            hfTokenBusy = false,
+                            hfTokenVerified = false,
+                            hfTokenError = true,
+                            hfTokenStatus = result.message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearHfToken() {
+        hfTokenStore.deleteToken()
+        _uiState.update {
+            it.copy(
+                hfTokenSet = false,
+                hfTokenMasked = "",
+                hfTokenStatus = "Not Set",
+                hfTokenVerified = false,
+                hfTokenError = false,
+                hfTokenBusy = false
+            )
+        }
+    }
+
+    fun downloadLocalModel(modelId: String, url: String) {
+        val context = getApplication<Application>()
+        val modelsDir = java.io.File(context.filesDir, LocalModelRegistry.ASSETS_MODELS_DIR)
+        val token = hfTokenStore.readToken()
+
+        modelDownloadJob?.cancel()
+        _uiState.update {
+            it.copy(
+                activeDownloadModelId = modelId,
+                hfDownloadProgress = 0f,
+                hfDownloadBytesLabel = "Connecting…",
+                modelImportFeedback = null
+            )
+        }
+
+        modelDownloadJob = viewModelScope.launch {
+            val result = hfModelClient.downloadModel(
+                url = url,
+                modelId = modelId,
+                modelsDir = modelsDir,
+                token = token,
+                onProgress = { read, total ->
+                    val frac = if (total > 0L) (read.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                    val label = if (total > 0L) {
+                        "${LocalModelRegistry.formatFileSize(read)} / ${LocalModelRegistry.formatFileSize(total)}"
+                    } else {
+                        LocalModelRegistry.formatFileSize(read)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            hfDownloadProgress = frac,
+                            hfDownloadBytesLabel = label
+                        )
+                    }
+                }
+            )
+
+            when (result) {
+                is HfDownloadResult.Success -> {
+                    onnxSessionCache.invalidateByPath(result.file.absolutePath)
+                    if (modelId == "zero_dce") zeroDceRunner.invalidate()
+                    val refreshed = LocalModelRegistry.inspectModels(context)
+                    _uiState.update {
+                        it.copy(
+                            localModels = refreshed,
+                            activeDownloadModelId = null,
+                            hfDownloadProgress = 0f,
+                            hfDownloadBytesLabel = "",
+                            modelImportFeedback = "Downloaded ${result.file.name} (${LocalModelRegistry.formatFileSize(result.bytesWritten)})"
+                        )
+                    }
+                }
+
+                is HfDownloadResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            activeDownloadModelId = null,
+                            hfDownloadProgress = 0f,
+                            hfDownloadBytesLabel = "",
+                            modelImportFeedback = result.message
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelModelDownload() {
+        modelDownloadJob?.cancel()
+        modelDownloadJob = null
+        _uiState.update {
+            it.copy(
+                activeDownloadModelId = null,
+                hfDownloadProgress = 0f,
+                hfDownloadBytesLabel = "",
+                modelImportFeedback = "Model download cancelled."
+            )
+        }
+    }
+
     private fun recomputePreviewAndHistogram(original: Bitmap, params: EditParams) {
         previewJob?.cancel()
         previewJob = viewModelScope.launch {
+            delay(24L)
             val adjusted = withContext(Dispatchers.Default) {
                 colorEnhancer.enhance(original, params)
             }
@@ -870,4 +1227,13 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
 
     private fun currentTimeLabel(): String =
         SimpleDateFormat("HH:mm", Locale.US).format(Date())
+
+    override fun onCleared() {
+        previewJob?.cancel()
+        tileProcessingJob?.cancel()
+        modelDownloadJob?.cancel()
+        onnxSessionCache.close()
+        zeroDceRunner.close()
+        super.onCleared()
+    }
 }
