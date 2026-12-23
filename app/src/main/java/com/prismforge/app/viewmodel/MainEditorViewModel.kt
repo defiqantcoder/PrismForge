@@ -1556,8 +1556,14 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                     fallbackMatrixEnhancer.enhance(safeInput, params)
                 }
             }
+            // Always assign a fresh Bitmap reference so Compose reliably recomposes the AFTER side.
+            val freshAdjusted = if (adjusted === original || adjusted === safeInput) {
+                adjusted.copy(Bitmap.Config.ARGB_8888, false)
+            } else {
+                adjusted
+            }
             val elapsedMs = System.currentTimeMillis() - startMs
-            val histogram = ImagePreviewPipeline.computeHistogram(adjusted)
+            val histogram = ImagePreviewPipeline.computeHistogram(freshAdjusted)
             _uiState.update {
                 val activeName = if (params.denoise > 0 && it.activeEngineStatus.denoiseEngineLabel.contains("NAFNet")) {
                     it.activeEngineStatus.denoiseEngineLabel
@@ -1565,7 +1571,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                     it.activeEngineStatus.colorEngineLabel.replace(" Fallback", "")
                 }
                 it.copy(
-                    adjustedPreview = adjusted,
+                    adjustedPreview = freshAdjusted,
                     histogram = histogram,
                     activeEngineStatus = it.activeEngineStatus.copy(
                         isInferenceRunning = false,
