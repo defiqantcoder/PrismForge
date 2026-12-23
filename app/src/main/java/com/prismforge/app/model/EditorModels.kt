@@ -85,7 +85,7 @@ data class GalleryPhoto(
     val width: Int = 4032,
     val height: Int = 5040,
     val exifSummary: String = "24mm • f/1.8 • ISO 80",
-    @DrawableRes val sampleDrawableRes: Int? = null,
+    @param:DrawableRes val sampleDrawableRes: Int? = null,
     val uri: Uri? = null,
     val contentDescription: String = fileName
 )
