@@ -25,15 +25,21 @@ import com.prismforge.app.model.PocketPalConnectionStatus
 import com.prismforge.app.model.PocketPalState
 import com.prismforge.app.model.ProcessingState
 import com.prismforge.app.model.UpscaleEngine
+import com.prismforge.app.pipeline.CielabClaheEnhancer
+import com.prismforge.app.pipeline.ColorEnhancer
 import com.prismforge.app.pipeline.ExportManager
 import com.prismforge.app.pipeline.ImagePreviewPipeline
+import com.prismforge.app.pipeline.LocalModelRegistry
+import com.prismforge.app.pipeline.TileProcessor
+import com.prismforge.app.pipeline.TiledSharpenUpscaler
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -92,6 +98,7 @@ data class EditorUiState(
 class MainEditorViewModel(application: Application) : AndroidViewModel(application) {
 
     private val pocketPalClient = PocketPalClient()
+    private val colorEnhancer: ColorEnhancer = CielabClaheEnhancer()
     private val undoStack = ArrayDeque<EditParams>()
     private val redoStack = ArrayDeque<EditParams>()
 
@@ -102,6 +109,8 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
 
     init {
+        val models = LocalModelRegistry.inspectModels(application)
+        _uiState.update { it.copy(localModels = models) }
         val initialPhoto = SampleGallery.items.first()
         loadGalleryPhoto(initialPhoto)
     }
@@ -501,56 +510,95 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
 
     fun runUpscaleProcessing(onFinished: () -> Unit = {}) {
         val engine = _uiState.value.selectedUpscaleEngine
+        val sourceBitmap = _uiState.value.adjustedPreview ?: _uiState.value.originalPreview ?: return
         val dims = _uiState.value.metadata.dimensionsLabel
+        val upscaler = TiledSharpenUpscaler(engine)
+
+        // Cap preview output edge so 4x tiled processing stays memory-safe on UI thread.
+        val effectiveScale = when {
+            engine.scaleFactor == 1 -> 1
+            sourceBitmap.width * engine.scaleFactor > 2200 || sourceBitmap.height * engine.scaleFactor > 2200 -> 1
+            else -> engine.scaleFactor
+        }
+
         tileProcessingJob?.cancel()
         tileProcessingJob = viewModelScope.launch {
-            val totalTiles = if (engine == UpscaleEngine.OPENCV_FAST) 1 else 9
-            val stepDelayMs = when (engine) {
-                UpscaleEngine.OPENCV_FAST -> 250L
-                UpscaleEngine.REAL_ESRGAN_2X -> 220L
-                UpscaleEngine.REAL_ESRGAN_4X -> 340L
-            }
-
-            for (tile in 1..totalTiles) {
-                val elapsed = String.format(Locale.US, "%.1fs", (tile * stepDelayMs) / 1000f)
-                _uiState.update {
-                    it.copy(
-                        processingState = ProcessingState(
-                            isRunning = true,
-                            title = "Tiled Inference Active",
-                            engineName = engine.title,
-                            currentTile = tile,
-                            totalTiles = totalTiles,
-                            elapsedLabel = elapsed,
-                            description = "Running ${engine.title} across $dims px in memory-safe Vulkan tiles."
-                        )
+            val startMs = System.currentTimeMillis()
+            val tiles = TileProcessor.computeTiles(
+                imageWidth = sourceBitmap.width,
+                imageHeight = sourceBitmap.height,
+                tileSize = TileProcessor.DEFAULT_TILE_SIZE,
+                overlap = TileProcessor.DEFAULT_OVERLAP
+            )
+            _uiState.update {
+                it.copy(
+                    processingState = ProcessingState(
+                        isRunning = true,
+                        title = "Tiled Inference Active",
+                        engineName = engine.title,
+                        currentTile = 0,
+                        totalTiles = tiles.size,
+                        elapsedLabel = "0.0s",
+                        description = "Processing ${engine.title} across $dims px in memory-safe 512px tiles."
                     )
-                }
-                delay(stepDelayMs)
+                )
             }
 
-            // Apply a subtle clarity/sharpen boost so the user sees feedback until ONNX models land.
+            val tiledResult = withContext(Dispatchers.Default) {
+                TileProcessor.processTiled(
+                    source = sourceBitmap,
+                    scaleFactor = effectiveScale,
+                    tileSize = TileProcessor.DEFAULT_TILE_SIZE,
+                    overlap = TileProcessor.DEFAULT_OVERLAP,
+                    onTileProgress = { completed, total ->
+                        val elapsed = String.format(
+                            Locale.US,
+                            "%.1fs",
+                            (System.currentTimeMillis() - startMs) / 1000f
+                        )
+                        _uiState.update {
+                            it.copy(
+                                processingState = it.processingState.copy(
+                                    currentTile = completed,
+                                    totalTiles = total,
+                                    elapsedLabel = elapsed
+                                )
+                            )
+                        }
+                    },
+                    transform = { tile, _ ->
+                        if (effectiveScale == 1 && engine.scaleFactor > 1) {
+                            TiledSharpenUpscaler.applyUnsharpMask(tile, 0.50f)
+                        } else {
+                            upscaler.upscaleTile(tile)
+                        }
+                    }
+                )
+            }
+
+            val histogram = ImagePreviewPipeline.computeHistogram(tiledResult)
             val prev = _uiState.value.editParams
             val boosted = prev.copy(
-                clarity = (prev.clarity + 8).coerceAtMost(100),
+                clarity = (prev.clarity + 6).coerceAtMost(100),
                 sharpen = (prev.sharpen + 18).coerceAtMost(100)
             )
             pushUndo(prev)
             addSnapshot(
                 title = "Upscale: ${engine.title}",
-                subtitle = "${dims} • ${engine.scaleFactor}x preview applied",
+                subtitle = "$dims • ${engine.scaleFactor}x tiled sharpen (${tiles.size} tiles)",
                 params = boosted
             )
 
             _uiState.update {
                 it.copy(
                     editParams = boosted,
+                    adjustedPreview = tiledResult,
+                    histogram = histogram,
                     processingState = ProcessingState(isRunning = false),
                     canUndo = undoStack.isNotEmpty(),
                     canRedo = redoStack.isNotEmpty()
                 )
             }
-            _uiState.value.originalPreview?.let { recomputePreviewAndHistogram(it, boosted) }
             onFinished()
         }
     }
@@ -708,7 +756,9 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 return@launch
             }
 
-            val rendered = ImagePreviewPipeline.applyParams(baseBitmap, state.editParams)
+            val rendered = withContext(Dispatchers.Default) {
+                colorEnhancer.enhance(baseBitmap, state.editParams)
+            }
             val result = ExportManager.saveToDevice(
                 context = context,
                 bitmap = rendered,
@@ -742,7 +792,9 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 _uiState.update { it.copy(isExporting = false) }
                 return@launch
             }
-            val rendered = ImagePreviewPipeline.applyParams(baseBitmap, state.editParams)
+            val rendered = withContext(Dispatchers.Default) {
+                colorEnhancer.enhance(baseBitmap, state.editParams)
+            }
             val intent = ExportManager.createShareIntent(
                 context = context,
                 bitmap = rendered,
@@ -772,7 +824,9 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
     private fun recomputePreviewAndHistogram(original: Bitmap, params: EditParams) {
         previewJob?.cancel()
         previewJob = viewModelScope.launch {
-            val adjusted = ImagePreviewPipeline.applyParams(original, params)
+            val adjusted = withContext(Dispatchers.Default) {
+                colorEnhancer.enhance(original, params)
+            }
             val histogram = ImagePreviewPipeline.computeHistogram(adjusted)
             _uiState.update {
                 it.copy(

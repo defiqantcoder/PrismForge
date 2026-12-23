@@ -237,7 +237,12 @@ fun SettingsScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
                                     Text(
                                         text = model.name,
                                         style = MaterialTheme.typography.titleSmall,
@@ -252,7 +257,7 @@ fun SettingsScreen(
                                 Text(
                                     text = model.statusLabel,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = if (model.isReady) OfflineDot else OnSurfaceVariant
+                                    color = if (model.isReady) OfflineDot else Primary
                                 )
                             }
                             if (idx < localModels.lastIndex) {
