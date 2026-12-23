@@ -222,7 +222,7 @@ class PocketPalClient {
             .orEmpty()
     }
 
-    private fun parseEditParamsJson(rawContent: String, fallback: EditParams): EditParams? {
+    internal fun parseEditParamsJson(rawContent: String, fallback: EditParams): EditParams? {
         val startIdx = rawContent.indexOf('{')
         val endIdx = rawContent.lastIndexOf('}')
         if (startIdx < 0 || endIdx <= startIdx) return null
@@ -244,7 +244,7 @@ class PocketPalClient {
                 } else {
                     fallback.enhancementStrength
                 }
-            )
+            ).clamped()
         }.getOrNull()
     }
 

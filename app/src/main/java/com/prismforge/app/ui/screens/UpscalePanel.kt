@@ -73,7 +73,7 @@ fun UpscalePanel(
 
     // Fallback to the crisp macro crop sample if no user bitmap is available
     val fallbackCrop = remember(context) {
-        BitmapFactory.decodeResource(context.resources, R.drawable.sample_upscale_crop)
+        BitmapFactory.decodeResource(context.resources, R.drawable.sample_macro)
     }
 
     val targetW = metadata.width * selectedEngine.scaleFactor

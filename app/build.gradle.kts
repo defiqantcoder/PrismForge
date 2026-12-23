@@ -83,4 +83,7 @@ dependencies {
     // implementation(libs.google.litert)                    // LiteRT / TFLite GPU/NPU delegate (Zero-DCE)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.org.json)
 }
