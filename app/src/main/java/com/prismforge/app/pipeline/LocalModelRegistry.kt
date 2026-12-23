@@ -6,8 +6,11 @@ import com.prismforge.app.data.HfFormatFilter
 import com.prismforge.app.model.LocalModelInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.Locale
 
 data class ModelSpec(
@@ -35,6 +38,21 @@ data class RecommendedModel(
     val description: String
 )
 
+data class ModelManifestEntry(
+    val slotId: String,
+    val repoId: String,
+    val fileName: String,
+    val bytesDownloaded: Long,
+    val sha256Prefix: String,
+    val downloadedAtEpochMs: Long
+)
+
+data class ModelVerifyResult(
+    val isValid: Boolean,
+    val message: String,
+    val sha256Prefix: String? = null
+)
+
 /**
  * Inspects app assets (`assets/models/`) and app-private storage (`filesDir/models/`)
  * for locally installed ONNX / LiteRT model weights. Never fetches from the network.
@@ -42,6 +60,8 @@ data class RecommendedModel(
 object LocalModelRegistry {
 
     const val ASSETS_MODELS_DIR = "models"
+    const val MANIFEST_FILE_NAME = "models_manifest.json"
+    const val MIN_MODEL_BYTES = 100L * 1024L // Reject tiny HTML/redirect stubs (< 100 KB)
 
     val supportedModels: List<ModelSpec> = listOf(
         ModelSpec(
@@ -182,11 +202,13 @@ object LocalModelRegistry {
             context.assets.list(ASSETS_MODELS_DIR)?.toSet().orEmpty()
         }.getOrDefault(emptySet())
         val privateDir = File(context.filesDir, ASSETS_MODELS_DIR)
+        val manifest = loadManifest(privateDir)
 
         return supportedModels.map { spec ->
             val privateFile = File(privateDir, spec.fileName)
             val inPrivate = privateFile.exists() && privateFile.length() > 0L
             val inAssets = spec.fileName in assetFiles
+            val manifestEntry = manifest[spec.id]
 
             val sizeLabel = if (inPrivate) {
                 formatFileSize(privateFile.length())
@@ -195,9 +217,13 @@ object LocalModelRegistry {
             }
 
             val status = when {
-                inPrivate -> "Installed"
-                inAssets -> "Bundled"
-                else -> "Fallback active"
+                inPrivate -> {
+                    val sha = manifestEntry?.sha256Prefix?.takeIf { it.isNotBlank() }
+                        ?: computeSha256Prefix(privateFile)
+                    if (sha != null) "Installed • $sizeLabel • SHA: $sha" else "Installed • $sizeLabel"
+                }
+                inAssets -> "Bundled • $sizeLabel"
+                else -> "Fallback active • Not downloaded"
             }
 
             LocalModelInfo(
@@ -208,6 +234,131 @@ object LocalModelRegistry {
                 isReady = inPrivate || inAssets
             )
         }
+    }
+
+    fun saveManifestEntry(modelsDir: File, entry: ModelManifestEntry) {
+        modelsDir.mkdirs()
+        val current = loadManifest(modelsDir).toMutableMap()
+        current[entry.slotId] = entry
+        writeManifest(modelsDir, current.values.toList())
+    }
+
+    fun removeManifestEntry(modelsDir: File, slotId: String) {
+        val current = loadManifest(modelsDir).toMutableMap()
+        if (current.remove(slotId) != null) {
+            writeManifest(modelsDir, current.values.toList())
+        }
+    }
+
+    fun loadManifest(modelsDir: File): Map<String, ModelManifestEntry> {
+        val file = File(modelsDir, MANIFEST_FILE_NAME)
+        if (!file.exists()) return emptyMap()
+        return runCatching {
+            val array = JSONArray(file.readText(Charsets.UTF_8))
+            buildMap {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val slotId = obj.optString("slotId")
+                    if (slotId.isBlank()) continue
+                    put(
+                        slotId,
+                        ModelManifestEntry(
+                            slotId = slotId,
+                            repoId = obj.optString("repoId"),
+                            fileName = obj.optString("fileName"),
+                            bytesDownloaded = obj.optLong("bytesDownloaded", 0L),
+                            sha256Prefix = obj.optString("sha256Prefix"),
+                            downloadedAtEpochMs = obj.optLong("downloadedAt", 0L)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun writeManifest(modelsDir: File, entries: List<ModelManifestEntry>) {
+        val array = JSONArray()
+        entries.forEach { e ->
+            array.put(
+                JSONObject().apply {
+                    put("slotId", e.slotId)
+                    put("repoId", e.repoId)
+                    put("fileName", e.fileName)
+                    put("bytesDownloaded", e.bytesDownloaded)
+                    put("sha256Prefix", e.sha256Prefix)
+                    put("downloadedAt", e.downloadedAtEpochMs)
+                }
+            )
+        }
+        val target = File(modelsDir, MANIFEST_FILE_NAME)
+        val tmp = File(modelsDir, "$MANIFEST_FILE_NAME.tmp")
+        tmp.writeText(array.toString(), Charsets.UTF_8)
+        if (target.exists()) target.delete()
+        if (!tmp.renameTo(target)) {
+            tmp.copyTo(target, overwrite = true)
+            tmp.delete()
+        }
+    }
+
+    /**
+     * Checks header bytes and minimum size for an `.onnx` or `.tflite` model file.
+     * Pure JVM helper so unit tests verify corruption detection directly.
+     */
+    fun validateModelHeader(file: File, expectedFileName: String): String? {
+        if (!file.exists()) return "File missing"
+        val size = file.length()
+        if (size < MIN_MODEL_BYTES) {
+            return "File too small (${formatFileSize(size)}) — likely an incomplete redirect or error page"
+        }
+        val head = ByteArray(64)
+        val read = runCatching {
+            file.inputStream().use { it.read(head) }
+        }.getOrDefault(0)
+        if (read < 8) return "Unreadable header"
+
+        val headText = String(head, 0, read, Charsets.UTF_8).trimStart().lowercase(Locale.US)
+        if (headText.startsWith("<!doctype") || headText.startsWith("<html") || headText.startsWith("{\"error\"")) {
+            return "File contains HTML/JSON text instead of binary weights"
+        }
+
+        if (expectedFileName.endsWith(".tflite", ignoreCase = true)) {
+            // FlatBuffer TFLite identifier sits at bytes 4..7 ("TFL3").
+            val magic = String(head, 4, 4, Charsets.US_ASCII)
+            if (magic != "TFL3") {
+                return "Invalid TFLite header (expected TFL3, got $magic)"
+            }
+        }
+        return null
+    }
+
+    fun computeSha256Prefix(file: File): String? = runCatching {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(32 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        digest.digest().take(4).joinToString("") { "%02x".format(it) }
+    }.getOrNull()
+
+    fun verifyInstalledModel(context: Context, modelId: String): ModelVerifyResult {
+        val spec = supportedModels.firstOrNull { it.id == modelId }
+            ?: return ModelVerifyResult(false, "Unknown model slot")
+        val modelsDir = File(context.filesDir, ASSETS_MODELS_DIR)
+        val file = File(modelsDir, spec.fileName)
+        val headerErr = validateModelHeader(file, spec.fileName)
+        if (headerErr != null) {
+            return ModelVerifyResult(false, "Corrupted — Re-download ($headerErr)")
+        }
+        val sha = computeSha256Prefix(file)
+        return ModelVerifyResult(
+            isValid = true,
+            message = "Valid • ${formatFileSize(file.length())}${sha?.let { " • SHA: $it" }.orEmpty()}",
+            sha256Prefix = sha
+        )
     }
 
     /** Returns the on-disk File for a sideloaded model weight, if present in filesDir/models/. */
@@ -251,13 +402,27 @@ object LocalModelRegistry {
                 tempFile.copyTo(destFile, overwrite = true)
                 tempFile.delete()
             }
+            val shaPrefix = computeSha256Prefix(destFile).orEmpty()
+            saveManifestEntry(
+                dir,
+                ModelManifestEntry(
+                    slotId = spec.id,
+                    repoId = "local-import",
+                    fileName = spec.fileName,
+                    bytesDownloaded = destFile.length(),
+                    sha256Prefix = shaPrefix,
+                    downloadedAtEpochMs = System.currentTimeMillis()
+                )
+            )
             destFile
         }
     }
 
     fun removePrivateModel(context: Context, modelId: String): Boolean {
         val spec = supportedModels.firstOrNull { it.id == modelId } ?: return false
-        val file = File(File(context.filesDir, ASSETS_MODELS_DIR), spec.fileName)
+        val dir = File(context.filesDir, ASSETS_MODELS_DIR)
+        val file = File(dir, spec.fileName)
+        removeManifestEntry(dir, modelId)
         return file.exists() && file.delete()
     }
 

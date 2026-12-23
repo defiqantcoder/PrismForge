@@ -70,6 +70,9 @@ class OnnxSessionCache : Closeable {
 
     private val lock = Any()
     private val sessions = mutableMapOf<CacheKey, OrtSession>()
+    @Volatile
+    var lastError: String? = null
+        private set
 
     @Synchronized
     fun getOrCreate(modelFile: File, useNnapi: Boolean): OrtSession? {
@@ -86,12 +89,18 @@ class OnnxSessionCache : Closeable {
             // Evict stale entries for the same file path if the user replaced weights.
             val staleKeys = sessions.keys.filter { it.path == key.path && it != key }
             staleKeys.forEach { stale ->
-                runCatching { sessions.remove(stale)?.close() }
+                try { sessions.remove(stale)?.close() } catch (_: Throwable) {}
             }
 
-            val env = runCatching { OrtEnvironment.getEnvironment() }.getOrNull() ?: return null
+            val env = try {
+                OrtEnvironment.getEnvironment()
+            } catch (t: Throwable) {
+                lastError = "ONNX Runtime init failed: ${t.javaClass.simpleName}: ${t.message}"
+                return null
+            }
             val session = createSessionWithFallback(env, modelFile, useNnapi) ?: return null
             sessions[key] = session
+            lastError = null
             return session
         }
     }
@@ -100,7 +109,7 @@ class OnnxSessionCache : Closeable {
         synchronized(lock) {
             val matching = sessions.keys.filter { it.path == path }
             matching.forEach { key ->
-                runCatching { sessions.remove(key)?.close() }
+                try { sessions.remove(key)?.close() } catch (_: Throwable) {}
             }
         }
     }
@@ -108,7 +117,7 @@ class OnnxSessionCache : Closeable {
     override fun close() {
         synchronized(lock) {
             sessions.values.forEach { session ->
-                runCatching { session.close() }
+                try { session.close() } catch (_: Throwable) {}
             }
             sessions.clear()
         }
@@ -120,21 +129,26 @@ class OnnxSessionCache : Closeable {
         useNnapi: Boolean
     ): OrtSession? {
         if (useNnapi) {
-            runCatching {
+            try {
                 val options = OrtSession.SessionOptions().apply {
                     setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
                     addNnapi(EnumSet.of(NNAPIFlags.USE_FP16))
                 }
                 return options.use { env.createSession(modelFile.absolutePath, it) }
+            } catch (_: Throwable) {
+                // Fall back to CPU session below.
             }
         }
 
-        return runCatching {
+        return try {
             val cpuOptions = OrtSession.SessionOptions().apply {
                 setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             }
             cpuOptions.use { env.createSession(modelFile.absolutePath, it) }
-        }.getOrNull()
+        } catch (t: Throwable) {
+            lastError = "ONNX model load failed (${modelFile.name}): ${t.javaClass.simpleName}: ${t.message}"
+            null
+        }
     }
 }
 
@@ -159,22 +173,35 @@ class OnnxTiledUpscaler(
         UpscaleEngine.OPENCV_FAST -> null
     }
 
+    @Volatile
+    var lastError: String? = null
+        private set
+
     fun hasInstalledWeights(): Boolean {
         val fileName = expectedFileName ?: return false
         return LocalModelRegistry.resolvePrivateModelFile(context, fileName) != null
     }
 
     override suspend fun upscaleTile(tile: Bitmap): Bitmap = withContext(Dispatchers.Default) {
+        lastError = null
         val fileName = expectedFileName ?: return@withContext fallbackUpscaler.upscaleTile(tile)
         val modelFile = LocalModelRegistry.resolvePrivateModelFile(context, fileName)
             ?: return@withContext fallbackUpscaler.upscaleTile(tile)
 
         val session = sessionCache.getOrCreate(modelFile, useHardwareAccelerationProvider())
-            ?: return@withContext fallbackUpscaler.upscaleTile(tile)
+            ?: run {
+                lastError = sessionCache.lastError ?: "Could not load $fileName."
+                return@withContext fallbackUpscaler.upscaleTile(tile)
+            }
 
-        val result = runCatching {
+        val result = try {
             runOnnxTile(session, tile)
-        }.getOrNull()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            lastError = "ONNX upscale failed ($fileName): ${t.javaClass.simpleName}: ${t.message}"
+            null
+        }
 
         result ?: fallbackUpscaler.upscaleTile(tile)
     }

@@ -38,7 +38,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -83,6 +87,8 @@ fun SettingsScreen(
     hfDownloadProgress: Float,
     hfDownloadBytesLabel: String,
     activeDownloadModelId: String?,
+    lastModelError: String?,
+    lastCrashLog: String?,
     onEndpointChange: (String) -> Unit,
     onTestConnection: () -> Unit,
     onPreviewFallbackDialog: () -> Unit,
@@ -91,8 +97,10 @@ fun SettingsScreen(
     onClearHfToken: () -> Unit,
     onBrowseHfModel: (modelId: String, defaultQuery: String) -> Unit,
     onCancelModelDownload: () -> Unit,
+    onVerifyModel: (String) -> Unit,
     onImportModel: (String) -> Unit,
     onRemoveModel: (String) -> Unit,
+    onClearCrashLog: () -> Unit,
     onGpuToggle: (Boolean) -> Unit,
     onTiledToggle: (Boolean) -> Unit,
     onStripExifToggle: (Boolean) -> Unit,
@@ -102,6 +110,8 @@ fun SettingsScreen(
 ) {
     var hfTokenInput by remember { mutableStateOf("") }
     var showHfToken by remember { mutableStateOf(false) }
+    var copiedFeedback by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -434,8 +444,16 @@ fun SettingsScreen(
                                     }
                                     Text(
                                         text = model.statusLabel,
-                                        style = MaterialTheme.typography.labelMedium,
+                                        style = com.prismforge.app.ui.theme.MonoXs,
                                         color = if (model.isReady) OfflineDot else Primary
+                                    )
+                                }
+
+                                if (!model.verifyStatus.isNullOrBlank()) {
+                                    Text(
+                                        text = model.verifyStatus,
+                                        style = com.prismforge.app.ui.theme.MonoXs,
+                                        color = if (model.verifyStatus.startsWith("Valid")) OfflineDot else ErrorColor
                                     )
                                 }
 
@@ -492,9 +510,22 @@ fun SettingsScreen(
                                             )
                                         }
 
+                                        if (model.statusLabel.startsWith("Installed")) {
+                                            TextButton(
+                                                onClick = { onVerifyModel(model.id) },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Verify",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Primary
+                                                )
+                                            }
+                                        }
+
                                         TextButton(
                                             onClick = {
-                                                if (model.statusLabel == "Installed") {
+                                                if (model.statusLabel.startsWith("Installed")) {
                                                     onRemoveModel(model.id)
                                                 } else {
                                                     onImportModel(model.id)
@@ -503,9 +534,9 @@ fun SettingsScreen(
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                         ) {
                                             Text(
-                                                text = if (model.statusLabel == "Installed") "Remove" else "Import",
+                                                text = if (model.statusLabel.startsWith("Installed")) "Remove" else "Import",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = if (model.statusLabel == "Installed") ErrorColor else Primary
+                                                color = if (model.statusLabel.startsWith("Installed")) ErrorColor else Primary
                                             )
                                         }
                                     }
@@ -573,6 +604,72 @@ fun SettingsScreen(
                             checked = previewUnfoldedLayout,
                             onCheckedChange = onPreviewUnfoldedToggle
                         )
+                    }
+                }
+            }
+
+            // Section 4: Diagnostics & Crash Log
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Diagnostics & Crash Log",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = OnSurfaceVariant
+                )
+
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = CardSurface,
+                    border = BorderStroke(1.dp, CardBorder)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        val displayError = lastCrashLog ?: lastModelError
+                        Text(
+                            text = displayError?.take(280)
+                                ?: "No crashes or native model fallback errors recorded.",
+                            style = com.prismforge.app.ui.theme.MonoXs,
+                            color = if (displayError != null) ErrorColor else OnSurfaceVariant
+                        )
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    val textToCopy = lastCrashLog ?: lastModelError ?: return@OutlinedButton
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("PrismForge Error Log", textToCopy))
+                                    copiedFeedback = true
+                                },
+                                enabled = displayError != null,
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, CardBorder),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = if (copiedFeedback) "Copied!" else "Copy Last Error",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = OnSurface
+                                )
+                            }
+
+                            if (displayError != null) {
+                                TextButton(onClick = {
+                                    copiedFeedback = false
+                                    onClearCrashLog()
+                                }) {
+                                    Text(
+                                        text = "Clear Log",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = OnSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

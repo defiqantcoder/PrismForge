@@ -217,11 +217,12 @@ fun FoldableEditorScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "${uiState.metadata.width} × ${uiState.metadata.height} • CIELAB + Real-ESRGAN Fast",
+                            text = "${uiState.metadata.width} × ${uiState.metadata.height} • ${uiState.activeEngineStatus.summaryPillText()}",
                             style = MonoXs,
-                            color = OnSurfaceVariant,
+                            color = if (uiState.activeEngineStatus.isInferenceRunning) Primary else OnSurfaceVariant,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
                         )
                         Text(
                             text = uiState.editParams.compactReadout(),

@@ -2,6 +2,7 @@ package com.prismforge.app.data
 
 import androidx.compose.runtime.Immutable
 import com.prismforge.app.pipeline.LocalModelRegistry
+import com.prismforge.app.pipeline.ModelManifestEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -15,6 +16,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.net.URI
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 
@@ -46,7 +48,11 @@ sealed class HfVerifyResult {
 }
 
 sealed class HfDownloadResult {
-    data class Success(val file: File, val bytesWritten: Long) : HfDownloadResult()
+    data class Success(
+        val file: File,
+        val bytesWritten: Long,
+        val sha256Prefix: String
+    ) : HfDownloadResult()
     data class Failure(val message: String) : HfDownloadResult()
 }
 
@@ -189,6 +195,7 @@ class HuggingFaceModelClient {
         modelId: String,
         modelsDir: File,
         token: String?,
+        repoId: String = "",
         onProgress: (bytesRead: Long, totalBytes: Long) -> Unit
     ): HfDownloadResult = withContext(Dispatchers.IO) {
         val trimmedUrl = url.trim()
@@ -234,6 +241,7 @@ class HuggingFaceModelClient {
                 val totalBytes = body.contentLength()
                 var bytesReadTotal = 0L
                 var checkedMagic = false
+                val digest = MessageDigest.getInstance("SHA-256")
 
                 body.byteStream().use { input ->
                     FileOutputStream(tempFile).use { output ->
@@ -244,16 +252,17 @@ class HuggingFaceModelClient {
                             if (read == -1) break
                             if (read == 0) continue
 
-                            if (!checkedMagic) {
+                            if (!checkedMagic && (bytesReadTotal + read) >= 8) {
                                 checkedMagic = true
                                 val head = String(buffer, 0, minOf(read, 64), Charsets.UTF_8).trimStart().lowercase()
-                                if (head.startsWith("<!doctype") || head.startsWith("<html")) {
+                                if (head.startsWith("<!doctype") || head.startsWith("<html") || head.startsWith("{\"error\"")) {
                                     throw IllegalStateException(
-                                        "Downloaded payload looks like HTML rather than a model file."
+                                        "Downloaded payload looks like HTML/JSON rather than a model binary."
                                     )
                                 }
                             }
 
+                            digest.update(buffer, 0, read)
                             output.write(buffer, 0, read)
                             bytesReadTotal += read
                             onProgress(bytesReadTotal, totalBytes)
@@ -266,12 +275,30 @@ class HuggingFaceModelClient {
                     return@withContext HfDownloadResult.Failure("Downloaded file was empty.")
                 }
 
+                val headerErr = LocalModelRegistry.validateModelHeader(tempFile, spec.fileName)
+                if (headerErr != null) {
+                    tempFile.delete()
+                    return@withContext HfDownloadResult.Failure("Download verification failed: $headerErr")
+                }
+
                 if (destFile.exists()) destFile.delete()
                 if (!tempFile.renameTo(destFile)) {
                     tempFile.copyTo(destFile, overwrite = true)
                     tempFile.delete()
                 }
-                HfDownloadResult.Success(destFile, bytesReadTotal)
+                val shaPrefix = digest.digest().take(4).joinToString("") { "%02x".format(it) }
+                LocalModelRegistry.saveManifestEntry(
+                    modelsDir,
+                    ModelManifestEntry(
+                        slotId = spec.id,
+                        repoId = repoId,
+                        fileName = spec.fileName,
+                        bytesDownloaded = bytesReadTotal,
+                        sha256Prefix = shaPrefix,
+                        downloadedAtEpochMs = System.currentTimeMillis()
+                    )
+                )
+                HfDownloadResult.Success(destFile, bytesReadTotal, shaPrefix)
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             tempFile.delete()

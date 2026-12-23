@@ -185,8 +185,32 @@ data class LocalModelInfo(
     val name: String,
     val metaLine: String,
     val statusLabel: String,
-    val isReady: Boolean
+    val isReady: Boolean,
+    val verifyStatus: String? = null
 )
+
+@Immutable
+data class ActiveEngineStatus(
+    val colorEngineLabel: String = "CIELAB CLAHE Fallback",
+    val denoiseEngineLabel: String = "Bilateral Fallback",
+    val upscaleEngineLabel: String = "OpenCV Sharpen Fallback",
+    val hardwareLabel: String = "CPU",
+    val isInferenceRunning: Boolean = false,
+    val activeTaskLabel: String? = null,
+    val lastInferenceMs: Long = 0L,
+    val lastCompletedLabel: String? = null,
+    val lastModelError: String? = null
+) {
+    fun summaryPillText(): String = when {
+        isInferenceRunning && !activeTaskLabel.isNullOrBlank() -> activeTaskLabel
+        lastCompletedLabel != null && lastInferenceMs > 0L -> "Done in ${lastInferenceMs}ms • $lastCompletedLabel"
+        else -> {
+            val shortColor = colorEngineLabel.replace(" Fallback", "")
+            val shortDenoise = denoiseEngineLabel.replace(" Fallback", "")
+            "Active: $shortColor + $shortDenoise • $hardwareLabel"
+        }
+    }
+}
 
 @Immutable
 data class ProcessingState(

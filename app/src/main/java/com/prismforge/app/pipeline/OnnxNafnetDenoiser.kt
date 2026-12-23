@@ -22,6 +22,10 @@ class OnnxNafnetDenoiser(
     private val useHardwareAccelerationProvider: () -> Boolean = { true }
 ) {
 
+    @Volatile
+    var lastError: String? = null
+        private set
+
     fun hasInstalledWeights(): Boolean =
         LocalModelRegistry.resolvePrivateModelFile(context, MODEL_FILE) != null
 
@@ -63,13 +67,18 @@ class OnnxNafnetDenoiser(
      * on `Dispatchers.Default`.
      */
     fun denoiseBlockingOrNull(source: Bitmap, denoisePercent: Int): Bitmap? {
+        lastError = null
         val blend = (denoisePercent / 100f).coerceIn(0f, 1f)
         if (blend <= 0.01f) return null
 
         val modelFile = LocalModelRegistry.resolvePrivateModelFile(context, MODEL_FILE) ?: return null
-        val session = sessionCache.getOrCreate(modelFile, useHardwareAccelerationProvider()) ?: return null
+        val session = sessionCache.getOrCreate(modelFile, useHardwareAccelerationProvider())
+            ?: run {
+                lastError = sessionCache.lastError
+                return null
+            }
 
-        return runCatching {
+        return try {
             val w = source.width
             val h = source.height
             val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -108,7 +117,10 @@ class OnnxNafnetDenoiser(
                 if (blended !== out) out.recycle()
                 blended
             }
-        }.getOrNull()
+        } catch (t: Throwable) {
+            lastError = "NAFNet inference failed: ${t.javaClass.simpleName}: ${t.message}"
+            null
+        }
     }
 
     private fun runSingleTile(session: OrtSession, tile: Bitmap): Bitmap? {

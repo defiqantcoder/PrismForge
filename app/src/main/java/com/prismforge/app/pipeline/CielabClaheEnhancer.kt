@@ -223,21 +223,34 @@ object LabColorMath {
     }
 }
 
+data class EnhanceTelemetry(
+    val colorEngineLabel: String,
+    val denoiseEngineLabel: String,
+    val fallbackError: String? = null
+)
+
 /**
- * Phase 4 Google Photos-style Auto-Enhance engine using CIELAB CLAHE on L*,
+ * Phase 4 Google Photos-style Auto-Enhance engine using memory-safe, in-place CIELAB CLAHE on L*,
  * gentle gray-world white-balance normalization, and skin-safe A/B vibrance grading.
  *
  * Implements [ColorEnhancer] so OpenCV native bindings can be swapped in transparently later.
  */
 class CielabClaheEnhancer(
     private val nafnetDenoiser: OnnxNafnetDenoiser? = null,
-    private val zeroDceRunner: LiteRtZeroDceRunner? = null
+    private val zeroDceRunner: LiteRtZeroDceRunner? = null,
+    private val onTelemetry: ((EnhanceTelemetry) -> Unit)? = null
 ) : ColorEnhancer {
 
     override val id: String = "cielab-clahe-v1"
 
     override fun enhance(source: Bitmap, params: EditParams): Bitmap {
         if (params.isDefault) {
+            onTelemetry?.invoke(
+                EnhanceTelemetry(
+                    colorEngineLabel = "CIELAB CLAHE Fallback",
+                    denoiseEngineLabel = if (nafnetDenoiser?.hasInstalledWeights() == true) "NAFNet ONNX" else "Bilateral Fallback"
+                )
+            )
             return source.copy(Bitmap.Config.ARGB_8888, false)
         }
 
@@ -247,129 +260,201 @@ class CielabClaheEnhancer(
         val pixels = IntArray(count)
         source.getPixels(pixels, 0, width, 0, 0, width, height)
 
-        val lOrig = FloatArray(count)
-        val aOrig = FloatArray(count)
-        val bOrig = FloatArray(count)
         val tmp = FloatArray(3)
-
-        var sumA = 0.0
-        var sumB = 0.0
-        var neutralCount = 0
-
-        for (i in 0 until count) {
-            val p = pixels[i]
-            val r = (p ushr 16) and 0xFF
-            val g = (p ushr 8) and 0xFF
-            val b = p and 0xFF
-            LabColorMath.rgbToLab(r, g, b, tmp)
-            val l = tmp[0]
-            val a = tmp[1]
-            val bb = tmp[2]
-            lOrig[i] = l
-            aOrig[i] = a
-            bOrig[i] = bb
-
-            // Sample near-neutral midtones for gentle gray-world white balance
-            if (l in 20f..85f && abs(a) < 18f && abs(bb) < 18f) {
-                sumA += a
-                sumB += bb
-                neutralCount++
-            }
-        }
-
-        // Apply CLAHE on L* only when auto-enhancement strength or dehaze is active
-        val claheBlend = ((params.enhancementStrength / 100f) * 0.42f + (params.dehaze / 100f) * 0.18f)
-            .coerceIn(0f, 0.55f)
-        val lClahe = if (claheBlend > 0.01f) {
-            val clipLimit = 1.6f + (params.dehaze / 100f) * 1.1f
-            LabColorMath.applyClaheLChannel(
-                lChannel = lOrig,
-                width = width,
-                height = height,
-                tilesX = 6,
-                tilesY = 6,
-                clipLimitFactor = clipLimit
-            )
-        } else {
-            lOrig
-        }
-
-        // Subtle gray-world white-balance shift scaled by enhancementStrength
-        val wbStrength = (params.enhancementStrength / 100f) * 0.35f
-        val shiftA = if (neutralCount > count / 20) {
-            (-(sumA / neutralCount).toFloat() * wbStrength).coerceIn(-6f, 6f)
-        } else 0f
-        val shiftB = if (neutralCount > count / 20) {
-            (-(sumB / neutralCount).toFloat() * wbStrength).coerceIn(-6f, 6f)
-        } else 0f
-
         val evDeltaL = params.exposure * 14f
         val shadowLift = (params.shadows / 100f) * 20f
         val highlightRecover = (params.highlights / 100f) * 16f
         val contrastFactor = 1f + (params.contrast / 100f) * 0.38f + (params.clarity / 100f) * 0.12f
         val dehazeDeepen = (params.dehaze / 100f) * 8f
-
-        // Compute mean scene luminance to drive automatic Zero-DCE low-light curve recovery.
-        // Uses LiteRT `zero_dce.tflite` when installed in filesDir/models/, otherwise pure-Kotlin curve.
-        val meanL = if (count > 0) (lOrig.sum() / count) else 50f
-        val zeroDceAlpha = if (params.enhancementStrength > 0 && meanL < 50f) {
-            val strengthScale = params.enhancementStrength / 100f
-            val predictedAlpha = zeroDceRunner?.estimateCurveAlpha(source)
-                ?: LowLightDenoiseStage.autoZeroDceAlpha(meanL)
-            predictedAlpha * strengthScale
-        } else 0f
-
         val warmthShift = (params.warmth / 100f) * 14f
         val tintShift = (params.tint / 100f) * 12f
         val vibranceAmt = params.vibrance / 100f
         val satScale = (1f + (params.saturation / 100f) * 0.65f).coerceIn(0f, 2f)
 
-        val outPixels = IntArray(count)
-        for (i in 0 until count) {
-            val l0 = lOrig[i]
-            // Blend original L* with CLAHE L*
-            var l = l0 + (lClahe[i] - l0) * claheBlend
+        var usedColorLabel = "CIELAB CLAHE Fallback"
+        var usedDenoiseLabel = "Bilateral Fallback"
+        var fallbackErr: String? = null
 
-            // Zero-DCE iterative low-light curve pass (lifts dark scenes naturally without clipping)
-            if (zeroDceAlpha > 0.01f) {
-                l = LowLightDenoiseStage.zeroDceCurve(l / 100f, zeroDceAlpha, iterations = 3) * 100f
+        val useClahePass = params.enhancementStrength > 0 || params.dehaze > 0
+
+        if (!useClahePass) {
+            // Zero-extra-array single-pass path: reuses `pixels` in-place with only a 3-float scratch buffer.
+            for (i in 0 until count) {
+                val p = pixels[i]
+                LabColorMath.rgbToLab((p ushr 16) and 0xFF, (p ushr 8) and 0xFF, p and 0xFF, tmp)
+                var l = tmp[0] + evDeltaL
+                val shadowMask = ((55f - l) / 55f).coerceIn(0f, 1f)
+                val highlightMask = ((l - 45f) / 55f).coerceIn(0f, 1f)
+                l += shadowLift * shadowMask * shadowMask
+                l += highlightRecover * highlightMask * highlightMask
+                l = (50f + (l - 50f) * contrastFactor).coerceIn(0f, 100f)
+
+                var a = tmp[1] + tintShift + warmthShift * 0.18f
+                var bb = tmp[2] + warmthShift
+                val vibScale = LabColorMath.skinSafeVibranceScale(a, bb, vibranceAmt)
+                a *= vibScale * satScale
+                bb *= vibScale * satScale
+                pixels[i] = LabColorMath.labToRgb(l, a, bb)
+            }
+        } else {
+            // Memory-safe CLAHE pass: subsample for stats/CLAHE when image is large (> 1.5 MP)
+            // and never allocate aOrig, bOrig, or a second output IntArray.
+            val useDownsampledGrid = count > LARGE_IMAGE_THRESHOLD_PX
+            val gridScale = if (useDownsampledGrid) {
+                kotlin.math.sqrt(count.toDouble() / 400_000.0).toInt().coerceAtLeast(2)
+            } else 1
+            val gridW = max(1, (width + gridScale - 1) / gridScale)
+            val gridH = max(1, (height + gridScale - 1) / gridScale)
+            val lGrid = FloatArray(gridW * gridH)
+
+            var sumA = 0.0
+            var sumB = 0.0
+            var sumL = 0.0
+            var neutralCount = 0
+
+            for (gy in 0 until gridH) {
+                val srcY = min(height - 1, gy * gridScale)
+                val srcRow = srcY * width
+                val dstRow = gy * gridW
+                for (gx in 0 until gridW) {
+                    val srcX = min(width - 1, gx * gridScale)
+                    val p = pixels[srcRow + srcX]
+                    LabColorMath.rgbToLab((p ushr 16) and 0xFF, (p ushr 8) and 0xFF, p and 0xFF, tmp)
+                    val l = tmp[0]
+                    lGrid[dstRow + gx] = l
+                    sumL += l
+                    if (l in 20f..85f && abs(tmp[1]) < 18f && abs(tmp[2]) < 18f) {
+                        sumA += tmp[1]
+                        sumB += tmp[2]
+                        neutralCount++
+                    }
+                }
             }
 
-            // Tone shaping (exposure, shadows, highlights, contrast, dehaze)
-            l += evDeltaL
-            val shadowMask = ((55f - l) / 55f).coerceIn(0f, 1f)
-            val highlightMask = ((l - 45f) / 55f).coerceIn(0f, 1f)
-            l += shadowLift * shadowMask * shadowMask
-            l += highlightRecover * highlightMask * highlightMask
-            l -= dehazeDeepen * shadowMask
-            l = 50f + (l - 50f) * contrastFactor
-            l = l.coerceIn(0f, 100f)
+            val claheBlend = ((params.enhancementStrength / 100f) * 0.42f + (params.dehaze / 100f) * 0.18f)
+                .coerceIn(0f, 0.55f)
+            val lClaheGrid = if (claheBlend > 0.01f) {
+                val clipLimit = 1.6f + (params.dehaze / 100f) * 1.1f
+                LabColorMath.applyClaheLChannel(
+                    lChannel = lGrid,
+                    width = gridW,
+                    height = gridH,
+                    tilesX = 6,
+                    tilesY = 6,
+                    clipLimitFactor = clipLimit
+                )
+            } else {
+                lGrid
+            }
 
-            // A/B channels: WB normalization + warmth/tint + skin-safe vibrance + saturation
-            var a = aOrig[i] + shiftA + tintShift + warmthShift * 0.18f
-            var bb = bOrig[i] + shiftB + warmthShift
-            val vibScale = LabColorMath.skinSafeVibranceScale(a, bb, vibranceAmt)
-            a *= vibScale * satScale
-            bb *= vibScale * satScale
+            val gridCount = lGrid.size
+            val wbStrength = (params.enhancementStrength / 100f) * 0.35f
+            val shiftA = if (neutralCount > gridCount / 20) {
+                (-(sumA / neutralCount).toFloat() * wbStrength).coerceIn(-6f, 6f)
+            } else 0f
+            val shiftB = if (neutralCount > gridCount / 20) {
+                (-(sumB / neutralCount).toFloat() * wbStrength).coerceIn(-6f, 6f)
+            } else 0f
 
-            outPixels[i] = LabColorMath.labToRgb(l, a, bb)
+            // Compute mean scene luminance to drive Zero-DCE low-light curve recovery.
+            val meanL = if (gridCount > 0) (sumL / gridCount).toFloat() else 50f
+            val zeroDceAlpha = if (params.enhancementStrength > 0 && meanL < 50f) {
+                val strengthScale = params.enhancementStrength / 100f
+                val runnerAlpha = try {
+                    zeroDceRunner?.estimateCurveAlpha(source)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    fallbackErr = "Zero-DCE LiteRT fallback: ${t.javaClass.simpleName}: ${t.message}"
+                    null
+                }
+                val predictedAlpha = if (runnerAlpha != null) {
+                    usedColorLabel = "Zero-DCE LiteRT"
+                    runnerAlpha
+                } else {
+                    zeroDceRunner?.lastError?.let { fallbackErr = it }
+                    LowLightDenoiseStage.autoZeroDceAlpha(meanL)
+                }
+                predictedAlpha * strengthScale
+            } else 0f
+
+            // Single in-place write pass overwriting `pixels` directly (reduces peak heap by >60%).
+            for (y in 0 until height) {
+                val gy = min(gridH - 1, y / gridScale)
+                val gridRow = gy * gridW
+                val rowOff = y * width
+                for (x in 0 until width) {
+                    val idx = rowOff + x
+                    val p = pixels[idx]
+                    LabColorMath.rgbToLab((p ushr 16) and 0xFF, (p ushr 8) and 0xFF, p and 0xFF, tmp)
+                    val l0 = tmp[0]
+                    val gIdx = gridRow + min(gridW - 1, x / gridScale)
+                    val claheDelta = (lClaheGrid[gIdx] - lGrid[gIdx]) * claheBlend
+                    var l = (l0 + claheDelta).coerceIn(0f, 100f)
+
+                    if (zeroDceAlpha > 0.01f) {
+                        l = LowLightDenoiseStage.zeroDceCurve(l / 100f, zeroDceAlpha, iterations = 3) * 100f
+                    }
+
+                    l += evDeltaL
+                    val shadowMask = ((55f - l) / 55f).coerceIn(0f, 1f)
+                    val highlightMask = ((l - 45f) / 55f).coerceIn(0f, 1f)
+                    l += shadowLift * shadowMask * shadowMask
+                    l += highlightRecover * highlightMask * highlightMask
+                    l -= dehazeDeepen * shadowMask
+                    l = (50f + (l - 50f) * contrastFactor).coerceIn(0f, 100f)
+
+                    var a = tmp[1] + shiftA + tintShift + warmthShift * 0.18f
+                    var bb = tmp[2] + shiftB + warmthShift
+                    val vibScale = LabColorMath.skinSafeVibranceScale(a, bb, vibranceAmt)
+                    a *= vibScale * satScale
+                    bb *= vibScale * satScale
+
+                    pixels[idx] = LabColorMath.labToRgb(l, a, bb)
+                }
+            }
         }
 
         val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        result.setPixels(outPixels, 0, width, 0, 0, width, height)
+        result.setPixels(pixels, 0, width, 0, 0, width, height)
 
-        // Use ONNX NAFNet tiled inference when `nafnet_denoise.onnx` is installed in filesDir/models/,
-        // falling back cleanly to edge-preserving bilateral denoise if missing or unsupported.
+        // Use ONNX NAFNet tiled inference when `nafnet_denoise.onnx` is installed;
+        // catch Exception, OutOfMemoryError, and UnsatisfiedLinkError cleanly.
         val denoised = if (params.denoise > 0) {
-            val d = nafnetDenoiser?.denoiseBlockingOrNull(result, params.denoise)
-                ?: LowLightDenoiseStage.applyDenoise(result, params.denoise)
+            val nativeResult = try {
+                nafnetDenoiser?.denoiseBlockingOrNull(result, params.denoise)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                fallbackErr = "NAFNet ONNX fallback: ${t.javaClass.simpleName}: ${t.message}"
+                null
+            }
+            val d = if (nativeResult != null) {
+                usedDenoiseLabel = "NAFNet ONNX"
+                nativeResult
+            } else {
+                nafnetDenoiser?.lastError?.let { fallbackErr = it }
+                LowLightDenoiseStage.applyDenoise(result, params.denoise)
+            }
             if (d !== result) result.recycle()
             d
         } else {
+            usedDenoiseLabel = if (nafnetDenoiser?.hasInstalledWeights() == true) {
+                "NAFNet ONNX"
+            } else {
+                "Bilateral Fallback"
+            }
             result
         }
 
-        // Apply optional vignette cleanly via shared Canvas overlay
+        onTelemetry?.invoke(
+            EnhanceTelemetry(
+                colorEngineLabel = usedColorLabel,
+                denoiseEngineLabel = usedDenoiseLabel,
+                fallbackError = fallbackErr
+            )
+        )
+
         return if (params.vignette != 0) {
             val withVignette = ImagePreviewPipeline.applyParams(
                 denoised,
@@ -380,5 +465,9 @@ class CielabClaheEnhancer(
         } else {
             denoised
         }
+    }
+
+    companion object {
+        const val LARGE_IMAGE_THRESHOLD_PX = 1_500_000
     }
 }

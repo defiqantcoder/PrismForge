@@ -163,7 +163,8 @@ fun PrismForgeNavHost(
                         onCommitStep = viewModel::commitEditStep,
                         onToggleAutoFeature = viewModel::toggleAutoFeature,
                         onResetAdjustments = viewModel::resetAdjustments,
-                        onSelectSnapshot = viewModel::selectSnapshot
+                        onSelectSnapshot = viewModel::selectSnapshot,
+                        onDismissModelError = viewModel::dismissModelError
                     )
                 }
             }
@@ -202,6 +203,8 @@ fun PrismForgeNavHost(
                     hfDownloadProgress = uiState.hfDownloadProgress,
                     hfDownloadBytesLabel = uiState.hfDownloadBytesLabel,
                     activeDownloadModelId = uiState.activeDownloadModelId,
+                    lastModelError = uiState.activeEngineStatus.lastModelError,
+                    lastCrashLog = uiState.lastCrashLog,
                     onEndpointChange = viewModel::updatePocketPalEndpoint,
                     onTestConnection = viewModel::pingPocketPal,
                     onPreviewFallbackDialog = viewModel::showFallbackPreviewDialog,
@@ -210,11 +213,13 @@ fun PrismForgeNavHost(
                     onClearHfToken = viewModel::clearHfToken,
                     onBrowseHfModel = viewModel::openHfBrowserForSlot,
                     onCancelModelDownload = viewModel::cancelModelDownload,
+                    onVerifyModel = viewModel::verifyLocalModel,
                     onImportModel = { modelId ->
                         pendingModelImportId = modelId
                         modelPickerLauncher.launch(arrayOf("*/*"))
                     },
                     onRemoveModel = viewModel::removeLocalModel,
+                    onClearCrashLog = viewModel::clearLastCrashLog,
                     onGpuToggle = viewModel::toggleGpuAcceleration,
                     onTiledToggle = viewModel::toggleTiledInference,
                     onStripExifToggle = viewModel::toggleStripExif,

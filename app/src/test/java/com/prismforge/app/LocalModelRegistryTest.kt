@@ -60,4 +60,61 @@ class LocalModelRegistryTest {
     fun `formats file size cleanly in megabytes`() {
         assertEquals("12.5 MB", LocalModelRegistry.formatFileSize((12.5 * 1024 * 1024).toLong()))
     }
+
+    @Test
+    fun `validateModelHeader rejects tiny files html stubs and bad tflite magic`() {
+        val tempDir = java.nio.file.Files.createTempDirectory("pf_model_verify_test").toFile()
+        try {
+            // Tiny file (< 100 KB)
+            val tiny = java.io.File(tempDir, "tiny.onnx").apply { writeBytes(ByteArray(1024)) }
+            assertTrue(LocalModelRegistry.validateModelHeader(tiny, "realesrgan_fast_x2.onnx") != null)
+
+            // HTML payload >= 100 KB
+            val html = java.io.File(tempDir, "page.onnx").apply {
+                val content = "<!DOCTYPE html><html>login</html>".toByteArray()
+                val padded = ByteArray(120 * 1024)
+                System.arraycopy(content, 0, padded, 0, content.size)
+                writeBytes(padded)
+            }
+            assertTrue(LocalModelRegistry.validateModelHeader(html, "realesrgan_fast_x2.onnx") != null)
+
+            // Bad TFLite magic bytes
+            val badTflite = java.io.File(tempDir, "bad.tflite").apply { writeBytes(ByteArray(120 * 1024)) }
+            assertTrue(LocalModelRegistry.validateModelHeader(badTflite, "zero_dce.tflite") != null)
+
+            // Valid TFLite header (bytes 4..7 == "TFL3") >= 100 KB
+            val goodTflite = java.io.File(tempDir, "good.tflite").apply {
+                val bytes = ByteArray(120 * 1024)
+                "TFL3".toByteArray(Charsets.US_ASCII).copyInto(bytes, 4)
+                writeBytes(bytes)
+            }
+            assertEquals(null, LocalModelRegistry.validateModelHeader(goodTflite, "zero_dce.tflite"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `models manifest saves loads and removes entries cleanly`() {
+        val tempDir = java.nio.file.Files.createTempDirectory("pf_manifest_test").toFile()
+        try {
+            val entry = com.prismforge.app.pipeline.ModelManifestEntry(
+                slotId = "realesrgan_fast",
+                repoId = "Heliosoph/realesrgan-onnx",
+                fileName = "realesrgan_fast_x2.onnx",
+                bytesDownloaded = 4_900_000L,
+                sha256Prefix = "a1b2c3d4",
+                downloadedAtEpochMs = 1_700_000_000_000L
+            )
+            LocalModelRegistry.saveManifestEntry(tempDir, entry)
+            val loaded = LocalModelRegistry.loadManifest(tempDir)
+            assertEquals("a1b2c3d4", loaded["realesrgan_fast"]?.sha256Prefix)
+            assertEquals("Heliosoph/realesrgan-onnx", loaded["realesrgan_fast"]?.repoId)
+
+            LocalModelRegistry.removeManifestEntry(tempDir, "realesrgan_fast")
+            assertTrue(LocalModelRegistry.loadManifest(tempDir).isEmpty())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

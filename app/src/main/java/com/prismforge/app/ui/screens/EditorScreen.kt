@@ -32,12 +32,14 @@ import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Hd
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,6 +88,7 @@ fun EditorScreen(
     onToggleAutoFeature: (String) -> Unit,
     onResetAdjustments: () -> Unit,
     onSelectSnapshot: (EditSnapshot) -> Unit,
+    onDismissModelError: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isAdjustOrHistory = uiState.activeTab == EditorTab.ADJUST || uiState.activeTab == EditorTab.HISTORY
@@ -222,18 +225,56 @@ fun EditorScreen(
                     )
             )
 
-            // Status Chip
+            // Live Active Engine Status Pill + Fallback Banner
             if (!isAdjustOrHistory) {
-                Box(
+                val engineStatus = uiState.activeEngineStatus
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.Center
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val llmTag = if (uiState.pocketPalState.status == PocketPalConnectionStatus.CONNECTED) {
-                        "Local LLM Connected"
-                    } else {
-                        "Local LLM • Offline"
+                    if (engineStatus.isInferenceRunning) {
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .padding(end = 8.dp)
+                                .size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = Primary
+                        )
                     }
-                    StatusPill(label = "Real-ESRGAN Fast + $llmTag")
+                    StatusPill(
+                        label = engineStatus.summaryPillText(),
+                        dotColor = if (engineStatus.isInferenceRunning) Primary else com.prismforge.app.ui.theme.OfflineDot
+                    )
+                }
+
+                if (!engineStatus.lastModelError.isNullOrBlank()) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = CardSurface,
+                        border = BorderStroke(1.dp, com.prismforge.app.ui.theme.ErrorColor.copy(alpha = 0.55f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = engineStatus.lastModelError,
+                                style = com.prismforge.app.ui.theme.MonoXs,
+                                color = com.prismforge.app.ui.theme.ErrorColor,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = onDismissModelError) {
+                                Text("Dismiss", style = MaterialTheme.typography.labelSmall, color = OnSurface)
+                            }
+                        }
+                    }
                 }
             }
 

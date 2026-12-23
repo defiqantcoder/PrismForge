@@ -26,6 +26,9 @@ class LiteRtZeroDceRunner(
     private var cachedUseGpu: Boolean = false
     private var interpreter: Interpreter? = null
     private var gpuDelegate: GpuDelegate? = null
+    @Volatile
+    var lastError: String? = null
+        private set
 
     fun hasInstalledWeights(): Boolean =
         LocalModelRegistry.resolvePrivateModelFile(context, MODEL_FILE) != null
@@ -36,14 +39,15 @@ class LiteRtZeroDceRunner(
      */
     @Synchronized
     fun estimateCurveAlpha(source: Bitmap): Float? {
+        lastError = null
         val modelFile = LocalModelRegistry.resolvePrivateModelFile(context, MODEL_FILE) ?: return null
         val useGpu = useHardwareAccelerationProvider()
         val interp = getOrCreateInterpreter(modelFile, useGpu) ?: return null
 
-        return runCatching {
+        return try {
             val inTensor = interp.getInputTensor(0)
             val inShape = inTensor.shape() // Expected NHWC: [1, H, W, 3]
-            if (inShape.size != 4 || inShape[3] != 3) return@runCatching null
+            if (inShape.size != 4 || inShape[3] != 3) return null
 
             val inH = inShape[1].coerceAtLeast(1)
             val inW = inShape[2].coerceAtLeast(1)
@@ -97,7 +101,10 @@ class LiteRtZeroDceRunner(
                 }
                 (sumAlpha / outCount).toFloat().coerceIn(0f, 0.65f)
             }
-        }.getOrNull()
+        } catch (t: Throwable) {
+            lastError = "Zero-DCE LiteRT inference failed: ${t.javaClass.simpleName}: ${t.message}"
+            null
+        }
     }
 
     @Synchronized
@@ -119,7 +126,7 @@ class LiteRtZeroDceRunner(
         close()
 
         if (useGpu) {
-            runCatching {
+            try {
                 val delegate = GpuDelegate()
                 val options = Interpreter.Options().apply {
                     addDelegate(delegate)
@@ -130,11 +137,14 @@ class LiteRtZeroDceRunner(
                 cachedPath = modelFile.absolutePath
                 cachedLastModified = modelFile.lastModified()
                 cachedUseGpu = true
+                lastError = null
                 return created
+            } catch (_: Throwable) {
+                // Fall back to CPU interpreter below.
             }
         }
 
-        return runCatching {
+        return try {
             val options = Interpreter.Options().apply {
                 setNumThreads(4)
             }
@@ -143,15 +153,19 @@ class LiteRtZeroDceRunner(
             cachedPath = modelFile.absolutePath
             cachedLastModified = modelFile.lastModified()
             cachedUseGpu = false
+            lastError = null
             created
-        }.getOrNull()
+        } catch (t: Throwable) {
+            lastError = "LiteRT load failed (${modelFile.name}): ${t.javaClass.simpleName}: ${t.message}"
+            null
+        }
     }
 
     @Synchronized
     override fun close() {
-        runCatching { interpreter?.close() }
+        try { interpreter?.close() } catch (_: Throwable) {}
         interpreter = null
-        runCatching { gpuDelegate?.close() }
+        try { gpuDelegate?.close() } catch (_: Throwable) {}
         gpuDelegate = null
         cachedPath = null
         cachedLastModified = 0L

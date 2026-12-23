@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.prismforge.app.data.CrashLogStore
 import com.prismforge.app.data.ExifUtils
 import com.prismforge.app.data.HfDownloadResult
 import com.prismforge.app.data.HfFormatFilter
@@ -19,6 +20,7 @@ import com.prismforge.app.data.PocketPalClient
 import com.prismforge.app.data.PocketPalResult
 import com.prismforge.app.data.SampleGallery
 import com.prismforge.app.data.UserPreferencesRepository
+import com.prismforge.app.model.ActiveEngineStatus
 import com.prismforge.app.model.AdjustSubTab
 import com.prismforge.app.model.AutoEnhanceToggles
 import com.prismforge.app.model.EditParams
@@ -36,6 +38,8 @@ import com.prismforge.app.model.ProcessingState
 import com.prismforge.app.model.UpscaleEngine
 import com.prismforge.app.pipeline.CielabClaheEnhancer
 import com.prismforge.app.pipeline.ColorEnhancer
+import com.prismforge.app.pipeline.ColorMatrixEnhancer
+import com.prismforge.app.pipeline.EnhanceTelemetry
 import com.prismforge.app.pipeline.ExportManager
 import com.prismforge.app.pipeline.ImagePreviewPipeline
 import com.prismforge.app.pipeline.LiteRtZeroDceRunner
@@ -119,7 +123,11 @@ data class EditorUiState(
     val hfDownloadProgress: Float = 0f,
     val hfDownloadBytesLabel: String = "",
     val activeDownloadModelId: String? = null,
-    val hfBrowserState: HfBrowserState = HfBrowserState()
+    val hfBrowserState: HfBrowserState = HfBrowserState(),
+
+    // Active engine telemetry & crash protection
+    val activeEngineStatus: ActiveEngineStatus = ActiveEngineStatus(),
+    val lastCrashLog: String? = null
 )
 
 class MainEditorViewModel(application: Application) : AndroidViewModel(application) {
@@ -142,10 +150,13 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         context = application,
         useHardwareAccelerationProvider = { _uiState.value.gpuAccelerationEnabled }
     )
+    private val fallbackMatrixEnhancer: ColorEnhancer = ColorMatrixEnhancer()
     private val colorEnhancer: ColorEnhancer = CielabClaheEnhancer(
         nafnetDenoiser = nafnetDenoiser,
-        zeroDceRunner = zeroDceRunner
+        zeroDceRunner = zeroDceRunner,
+        onTelemetry = { telemetry -> applyEnhanceTelemetry(telemetry) }
     )
+    private var fullResUpscaled: Bitmap? = null
     private val undoStack = ArrayDeque<EditParams>()
     private val redoStack = ArrayDeque<EditParams>()
 
@@ -158,6 +169,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
     init {
         val models = LocalModelRegistry.inspectModels(application)
         val hasSavedHfToken = hfTokenStore.hasToken()
+        val lastCrash = CrashLogStore.readLastError(application)
         val maskedHfToken = if (hasSavedHfToken) {
             HfTokenStore.maskToken(hfTokenStore.readToken())
         } else {
@@ -177,7 +189,9 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 recentPhotos = combinedRecent,
                 hfTokenSet = hasSavedHfToken,
                 hfTokenMasked = maskedHfToken,
-                hfTokenStatus = if (hasSavedHfToken) "Saved" else "Not Set"
+                hfTokenStatus = if (hasSavedHfToken) "Saved" else "Not Set",
+                lastCrashLog = lastCrash,
+                activeEngineStatus = computeBaselineEngineStatus(gpuEnabled = true)
             )
         }
 
@@ -692,6 +706,11 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 overlap = TileProcessor.DEFAULT_OVERLAP
             )
             val backendLabel = if (usingNativeWeights) "ONNX Runtime" else "fallback sharpen"
+            val shortUpscaleLabel = when (engine) {
+                UpscaleEngine.REAL_ESRGAN_2X -> if (usingNativeWeights) "Real-ESRGAN v3 ONNX" else "OpenCV Sharpen Fallback"
+                UpscaleEngine.REAL_ESRGAN_4X -> if (usingNativeWeights) "Real-ESRGAN x4 ONNX" else "OpenCV Sharpen Fallback"
+                UpscaleEngine.OPENCV_FAST -> "OpenCV Sharpen"
+            }
             _uiState.update {
                 it.copy(
                     processingState = ProcessingState(
@@ -702,43 +721,68 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                         totalTiles = tiles.size,
                         elapsedLabel = "0.0s",
                         description = "Processing ${engine.title} ($backendLabel) across $dims px in memory-safe 512px tiles."
+                    ),
+                    activeEngineStatus = it.activeEngineStatus.copy(
+                        upscaleEngineLabel = shortUpscaleLabel,
+                        isInferenceRunning = true,
+                        activeTaskLabel = "Upscaling with $shortUpscaleLabel…"
                     )
                 )
             }
 
             val tiledResult = withContext(Dispatchers.Default) {
-                TileProcessor.processTiled(
-                    source = sourceBitmap,
-                    scaleFactor = effectiveScale,
-                    tileSize = TileProcessor.DEFAULT_TILE_SIZE,
-                    overlap = TileProcessor.DEFAULT_OVERLAP,
-                    onTileProgress = { completed, total ->
-                        val elapsed = String.format(
-                            Locale.US,
-                            "%.1fs",
-                            (System.currentTimeMillis() - startMs) / 1000f
-                        )
-                        _uiState.update {
-                            it.copy(
-                                processingState = it.processingState.copy(
-                                    currentTile = completed,
-                                    totalTiles = total,
-                                    elapsedLabel = elapsed
-                                )
+                try {
+                    TileProcessor.processTiled(
+                        source = sourceBitmap,
+                        scaleFactor = effectiveScale,
+                        tileSize = TileProcessor.DEFAULT_TILE_SIZE,
+                        overlap = TileProcessor.DEFAULT_OVERLAP,
+                        onTileProgress = { completed, total ->
+                            val elapsed = String.format(
+                                Locale.US,
+                                "%.1fs",
+                                (System.currentTimeMillis() - startMs) / 1000f
                             )
+                            _uiState.update {
+                                it.copy(
+                                    processingState = it.processingState.copy(
+                                        currentTile = completed,
+                                        totalTiles = total,
+                                        elapsedLabel = elapsed
+                                    )
+                                )
+                            }
+                        },
+                        transform = { tile, _ ->
+                            if (effectiveScale == 1 && engine.scaleFactor > 1 && !usingNativeWeights) {
+                                TiledSharpenUpscaler.applyUnsharpMask(tile, 0.50f)
+                            } else {
+                                upscaler.upscaleTile(tile)
+                            }
                         }
-                    },
-                    transform = { tile, _ ->
-                        if (effectiveScale == 1 && engine.scaleFactor > 1 && !usingNativeWeights) {
-                            TiledSharpenUpscaler.applyUnsharpMask(tile, 0.50f)
-                        } else {
-                            upscaler.upscaleTile(tile)
-                        }
-                    }
-                )
+                    )
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    System.gc()
+                    CrashLogStore.recordError(getApplication(), "TiledUpscale", t)
+                    recordModelFallbackError("Upscale fallback: ${t.javaClass.simpleName}: ${t.message}")
+                    sourceBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                }
             }
 
-            val histogram = ImagePreviewPipeline.computeHistogram(tiledResult)
+            upscaler.lastError?.let { err ->
+                CrashLogStore.recordMessage(getApplication(), err)
+                recordModelFallbackError(err)
+            }
+
+            // Keep preview capped to <= 1280px; keep full-res upscaled copy separately for export.
+            val previewCopy = capBitmapEdge(tiledResult, MAX_PREVIEW_EDGE_PX)
+            if (tiledResult !== previewCopy) {
+                fullResUpscaled = tiledResult
+            }
+            val elapsedMs = System.currentTimeMillis() - startMs
+            val histogram = ImagePreviewPipeline.computeHistogram(previewCopy)
             val prev = _uiState.value.editParams
             val boosted = prev.copy(
                 clarity = (prev.clarity + 6).coerceAtMost(100),
@@ -747,16 +791,23 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
             pushUndo(prev)
             addSnapshot(
                 title = "Upscale: ${engine.title}",
-                subtitle = "$dims • ${engine.scaleFactor}x tiled sharpen (${tiles.size} tiles)",
+                subtitle = "$dims • ${engine.scaleFactor}x ($backendLabel, ${tiles.size} tiles)",
                 params = boosted
             )
 
             _uiState.update {
                 it.copy(
                     editParams = boosted,
-                    adjustedPreview = tiledResult,
+                    adjustedPreview = previewCopy,
                     histogram = histogram,
                     processingState = ProcessingState(isRunning = false),
+                    activeEngineStatus = it.activeEngineStatus.copy(
+                        upscaleEngineLabel = shortUpscaleLabel,
+                        isInferenceRunning = false,
+                        activeTaskLabel = null,
+                        lastInferenceMs = elapsedMs,
+                        lastCompletedLabel = shortUpscaleLabel.replace(" Fallback", "")
+                    ),
                     canUndo = undoStack.isNotEmpty(),
                     canRedo = redoStack.isNotEmpty()
                 )
@@ -1279,10 +1330,10 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update { it.copy(modelImportFeedback = "Invalid Hugging Face file path.") }
             return
         }
-        downloadLocalModel(modelId = targetModelId, url = url)
+        downloadLocalModel(modelId = targetModelId, url = url, repoId = repoId)
     }
 
-    fun downloadLocalModel(modelId: String, url: String) {
+    fun downloadLocalModel(modelId: String, url: String, repoId: String = "") {
         val context = getApplication<Application>()
         val modelsDir = java.io.File(context.filesDir, LocalModelRegistry.ASSETS_MODELS_DIR)
         val token = hfTokenStore.readToken()
@@ -1303,6 +1354,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 modelId = modelId,
                 modelsDir = modelsDir,
                 token = token,
+                repoId = repoId,
                 onProgress = { read, total ->
                     val frac = if (total > 0L) (read.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
                     val label = if (total > 0L) {
@@ -1330,7 +1382,8 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                             activeDownloadModelId = null,
                             hfDownloadProgress = 0f,
                             hfDownloadBytesLabel = "",
-                            modelImportFeedback = "Downloaded ${result.file.name} (${LocalModelRegistry.formatFileSize(result.bytesWritten)})"
+                            activeEngineStatus = computeBaselineEngineStatus(it.gpuAccelerationEnabled),
+                            modelImportFeedback = "Downloaded ${result.file.name} (${LocalModelRegistry.formatFileSize(result.bytesWritten)} • SHA: ${result.sha256Prefix})"
                         )
                     }
                 }
@@ -1362,18 +1415,151 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun verifyLocalModel(modelId: String) {
+        val context = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.Default) {
+            val check = LocalModelRegistry.verifyInstalledModel(context, modelId)
+            val statusText = if (check.isValid) {
+                "Valid"
+            } else {
+                check.message
+            }
+            if (!check.isValid) {
+                recordModelFallbackError("$modelId: ${check.message}")
+            }
+            _uiState.update { state ->
+                state.copy(
+                    localModels = state.localModels.map { item ->
+                        if (item.id == modelId) item.copy(verifyStatus = statusText) else item
+                    },
+                    modelImportFeedback = check.message
+                )
+            }
+        }
+    }
+
+    fun dismissModelError() {
+        _uiState.update {
+            it.copy(activeEngineStatus = it.activeEngineStatus.copy(lastModelError = null))
+        }
+    }
+
+    fun clearLastCrashLog() {
+        CrashLogStore.clearLastError(getApplication())
+        _uiState.update {
+            it.copy(
+                lastCrashLog = null,
+                activeEngineStatus = it.activeEngineStatus.copy(lastModelError = null)
+            )
+        }
+    }
+
+    private fun applyEnhanceTelemetry(telemetry: EnhanceTelemetry) {
+        if (telemetry.fallbackError != null) {
+            CrashLogStore.recordMessage(getApplication(), telemetry.fallbackError)
+        }
+        _uiState.update { state ->
+            state.copy(
+                activeEngineStatus = state.activeEngineStatus.copy(
+                    colorEngineLabel = telemetry.colorEngineLabel,
+                    denoiseEngineLabel = telemetry.denoiseEngineLabel,
+                    lastModelError = telemetry.fallbackError ?: state.activeEngineStatus.lastModelError
+                )
+            )
+        }
+    }
+
+    private fun recordModelFallbackError(message: String) {
+        _uiState.update { state ->
+            state.copy(
+                activeEngineStatus = state.activeEngineStatus.copy(lastModelError = message),
+                lastCrashLog = CrashLogStore.readLastError(getApplication()) ?: message
+            )
+        }
+    }
+
+    private fun computeBaselineEngineStatus(gpuEnabled: Boolean): ActiveEngineStatus {
+        val color = if (zeroDceRunner.hasInstalledWeights()) "Zero-DCE LiteRT" else "CIELAB CLAHE Fallback"
+        val denoise = if (nafnetDenoiser.hasInstalledWeights()) "NAFNet ONNX" else "Bilateral Fallback"
+        val upscale = if (LocalModelRegistry.resolvePrivateModelFile(getApplication(), "realesrgan_fast_x2.onnx") != null) {
+            "Real-ESRGAN v3 ONNX"
+        } else {
+            "OpenCV Sharpen Fallback"
+        }
+        return ActiveEngineStatus(
+            colorEngineLabel = color,
+            denoiseEngineLabel = denoise,
+            upscaleEngineLabel = upscale,
+            hardwareLabel = if (gpuEnabled) "GPU" else "CPU"
+        )
+    }
+
+    private fun capBitmapEdge(bitmap: Bitmap, maxEdgePx: Int): Bitmap {
+        val longest = maxOf(bitmap.width, bitmap.height)
+        if (longest <= maxEdgePx) return bitmap
+        val ratio = maxEdgePx.toFloat() / longest.toFloat()
+        val targetW = maxOf(1, (bitmap.width * ratio).toInt())
+        val targetH = maxOf(1, (bitmap.height * ratio).toInt())
+        return Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+    }
+
     private fun recomputePreviewAndHistogram(original: Bitmap, params: EditParams) {
         previewJob?.cancel()
         previewJob = viewModelScope.launch {
             delay(24L)
-            val adjusted = withContext(Dispatchers.Default) {
-                colorEnhancer.enhance(original, params)
+            val safeInput = capBitmapEdge(original, MAX_PREVIEW_EDGE_PX)
+            val taskLabel = if (params.denoise > 0 && nafnetDenoiser.hasInstalledWeights()) {
+                "Enhancing with NAFNet…"
+            } else if (params.enhancementStrength > 0 && zeroDceRunner.hasInstalledWeights()) {
+                "Enhancing with Zero-DCE…"
+            } else {
+                "Enhancing photo…"
             }
-            val histogram = ImagePreviewPipeline.computeHistogram(adjusted)
             _uiState.update {
                 it.copy(
+                    activeEngineStatus = it.activeEngineStatus.copy(
+                        isInferenceRunning = true,
+                        activeTaskLabel = taskLabel
+                    )
+                )
+            }
+
+            val startMs = System.currentTimeMillis()
+            val adjusted = withContext(Dispatchers.Default) {
+                try {
+                    colorEnhancer.enhance(safeInput, params)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: OutOfMemoryError) {
+                    System.gc()
+                    val msg = "Low memory during CIELAB pass — fell back to ColorMatrix preview."
+                    CrashLogStore.recordError(getApplication(), "PreviewOOM", e)
+                    recordModelFallbackError(msg)
+                    fallbackMatrixEnhancer.enhance(safeInput, params)
+                } catch (t: Throwable) {
+                    val msg = "Enhancer fallback: ${t.javaClass.simpleName}: ${t.message}"
+                    CrashLogStore.recordError(getApplication(), "PreviewError", t)
+                    recordModelFallbackError(msg)
+                    fallbackMatrixEnhancer.enhance(safeInput, params)
+                }
+            }
+            val elapsedMs = System.currentTimeMillis() - startMs
+            val histogram = ImagePreviewPipeline.computeHistogram(adjusted)
+            _uiState.update {
+                val activeName = if (params.denoise > 0 && it.activeEngineStatus.denoiseEngineLabel.contains("NAFNet")) {
+                    it.activeEngineStatus.denoiseEngineLabel
+                } else {
+                    it.activeEngineStatus.colorEngineLabel.replace(" Fallback", "")
+                }
+                it.copy(
                     adjustedPreview = adjusted,
-                    histogram = histogram
+                    histogram = histogram,
+                    activeEngineStatus = it.activeEngineStatus.copy(
+                        isInferenceRunning = false,
+                        activeTaskLabel = null,
+                        lastInferenceMs = elapsedMs,
+                        lastCompletedLabel = activeName
+                    )
                 )
             }
         }
@@ -1389,6 +1575,11 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         hfSearchJob?.cancel()
         onnxSessionCache.close()
         zeroDceRunner.close()
+        fullResUpscaled = null
         super.onCleared()
+    }
+
+    companion object {
+        const val MAX_PREVIEW_EDGE_PX = 1280
     }
 }
