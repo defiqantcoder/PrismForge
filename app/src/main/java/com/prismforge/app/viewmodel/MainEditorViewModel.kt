@@ -157,6 +157,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         onTelemetry = { telemetry -> applyEnhanceTelemetry(telemetry) }
     )
     private var fullResUpscaled: Bitmap? = null
+    private var upscaledParams: EditParams? = null
     private val undoStack = ArrayDeque<EditParams>()
     private val redoStack = ArrayDeque<EditParams>()
 
@@ -251,6 +252,8 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
             )
 
             activePhotoId = photoId
+            fullResUpscaled = null
+            upscaledParams = null
             historyStore.upsertRecentPhoto(
                 PersistedPhotoRecord(
                     id = photoId,
@@ -265,7 +268,9 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 )
             )
 
-            resetStacksWithInitialSnapshots(metadata, EditParams.Default)
+            // Match default ON autoEnhanceToggles so imported photos immediately show BEFORE/AFTER contrast.
+            val initialParams = EditParams.AutoEnhancePreset
+            resetStacksWithInitialSnapshots(metadata, initialParams)
             persistCurrentSnapshots()
             _uiState.update { state ->
                 val deduped = state.recentPhotos.filterNot { it.uri == uri || it.id == photoId }
@@ -275,7 +280,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                     metadata = metadata,
                     originalPreview = bitmap,
                     adjustedPreview = bitmap,
-                    editParams = EditParams.Default,
+                    editParams = initialParams,
                     activeTab = EditorTab.AUTO_ENHANCE,
                     splitPosition = 0.5f,
                     compareEnabled = true,
@@ -283,7 +288,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                     exportFeedbackMessage = null
                 )
             }
-            bitmap?.let { recomputePreviewAndHistogram(it, EditParams.Default) }
+            bitmap?.let { recomputePreviewAndHistogram(it, initialParams) }
         }
     }
 
@@ -311,6 +316,8 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
             }
 
             activePhotoId = photo.id
+            fullResUpscaled = null
+            upscaledParams = null
             val metadata = PhotoMetadata(
                 fileName = photo.fileName,
                 width = photo.width,
@@ -777,17 +784,21 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
             }
 
             // Keep preview capped to <= 1280px; keep full-res upscaled copy separately for export.
-            val previewCopy = capBitmapEdge(tiledResult, MAX_PREVIEW_EDGE_PX)
-            if (tiledResult !== previewCopy) {
-                fullResUpscaled = tiledResult
-            }
-            val elapsedMs = System.currentTimeMillis() - startMs
-            val histogram = ImagePreviewPipeline.computeHistogram(previewCopy)
             val prev = _uiState.value.editParams
             val boosted = prev.copy(
                 clarity = (prev.clarity + 6).coerceAtMost(100),
                 sharpen = (prev.sharpen + 18).coerceAtMost(100)
             )
+            val previewCopy = capBitmapEdge(tiledResult, MAX_PREVIEW_EDGE_PX)
+            if (tiledResult !== previewCopy) {
+                fullResUpscaled = tiledResult
+                upscaledParams = boosted
+            } else {
+                fullResUpscaled = null
+                upscaledParams = null
+            }
+            val elapsedMs = System.currentTimeMillis() - startMs
+            val histogram = ImagePreviewPipeline.computeHistogram(previewCopy)
             pushUndo(prev)
             addSnapshot(
                 title = "Upscale: ${engine.title}",
@@ -962,11 +973,17 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(isExporting = true, exportFeedbackMessage = null) }
 
         viewModelScope.launch {
-            val baseBitmap = ImagePreviewPipeline.decodeFullResBitmap(
-                context = context,
-                uri = state.selectedUri,
-                sampleDrawableRes = state.selectedSampleRes
-            ) ?: state.originalPreview
+            val savedUpscaled = fullResUpscaled
+            val usingUpscaled = savedUpscaled != null && !savedUpscaled.isRecycled
+            val baseBitmap = if (usingUpscaled) {
+                savedUpscaled
+            } else {
+                ImagePreviewPipeline.decodeFullResBitmap(
+                    context = context,
+                    uri = state.selectedUri,
+                    sampleDrawableRes = state.selectedSampleRes
+                ) ?: state.originalPreview
+            }
 
             if (baseBitmap == null) {
                 _uiState.update {
@@ -975,8 +992,12 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 return@launch
             }
 
-            val rendered = withContext(Dispatchers.Default) {
-                colorEnhancer.enhance(baseBitmap, state.editParams)
+            val rendered = if (usingUpscaled && state.editParams == upscaledParams) {
+                baseBitmap
+            } else {
+                withContext(Dispatchers.Default) {
+                    colorEnhancer.enhance(baseBitmap, state.editParams)
+                }
             }
             val result = ExportManager.saveToDevice(
                 context = context,
@@ -985,7 +1006,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 settings = state.exportSettings
             )
             if (rendered !== baseBitmap) rendered.recycle()
-            if (baseBitmap !== state.originalPreview) baseBitmap.recycle()
+            if (baseBitmap !== state.originalPreview && baseBitmap !== savedUpscaled) baseBitmap.recycle()
 
             _uiState.update {
                 it.copy(
@@ -1595,6 +1616,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         onnxSessionCache.close()
         zeroDceRunner.close()
         fullResUpscaled = null
+        upscaledParams = null
         super.onCleared()
     }
 

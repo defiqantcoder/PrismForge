@@ -1,13 +1,10 @@
 package com.prismforge.app.pipeline
 
-import ai.onnxruntime.OnnxTensor
-import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.nio.FloatBuffer
 import kotlin.math.roundToInt
 
 /**
@@ -123,36 +120,8 @@ class OnnxNafnetDenoiser(
         }
     }
 
-    private fun runSingleTile(session: OrtSession, tile: Bitmap): Bitmap? {
-        val env = OrtEnvironment.getEnvironment()
-        val inputName = session.inputNames.firstOrNull() ?: return null
-        val w = tile.width
-        val h = tile.height
-
-        val argb = IntArray(w * h)
-        tile.getPixels(argb, 0, w, 0, 0, w, h)
-        val nchw = OnnxTensorMath.argbToNchwFloat(argb, w, h)
-        val shape = longArrayOf(1L, 3L, h.toLong(), w.toLong())
-
-        return OnnxTensor.createTensor(env, FloatBuffer.wrap(nchw), shape).use { inputTensor ->
-            session.run(mapOf(inputName to inputTensor)).use { outputs ->
-                val outTensor = outputs.get(0) as? OnnxTensor ?: return@use null
-                val outShape = outTensor.info.shape
-                if (outShape.size != 4 || outShape[1] != 3L) return@use null
-
-                val outH = outShape[2].toInt()
-                val outW = outShape[3].toInt()
-                val buffer = outTensor.floatBuffer ?: return@use null
-                val outFloats = FloatArray(buffer.remaining())
-                buffer.get(outFloats)
-
-                val outPixels = OnnxTensorMath.nchwFloatToArgb(outFloats, outW, outH)
-                Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888).apply {
-                    setPixels(outPixels, 0, outW, 0, 0, outW, outH)
-                }
-            }
-        }
-    }
+    private fun runSingleTile(session: OrtSession, tile: Bitmap): Bitmap? =
+        OnnxTileInference.runTile(session, tile)
 
     private fun blendBitmaps(base: Bitmap, overlay: Bitmap, alpha: Float): Bitmap {
         val w = base.width

@@ -7,9 +7,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -101,6 +101,7 @@ fun BeforeAfterCanvas(
     var scale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     var holdingBefore by remember { mutableStateOf(false) }
+    var handleDragX by remember { mutableFloatStateOf(0f) }
 
     val clampedSplit = splitPosition.coerceIn(0.05f, 0.95f)
     val latestSplit by rememberUpdatedState(clampedSplit)
@@ -140,17 +141,20 @@ fun BeforeAfterCanvas(
                     }
                 )
             }
-            // Dedicated gesture loop avoiding conflicts between split dragging, panning, and pinch-to-zoom.
+            // Consolidated gesture loop:
+            // - Unzoomed: horizontal drags (|dx| > |dy|) drag split line; vertical drags stay unconsumed for parent scroll.
+            // - Zoomed: drags near divider move split; elsewhere pans; 2+ fingers pinch-to-zoom.
             .pointerInput(Unit) {
                 awaitEachGesture {
+                    val touchSlop = viewConfiguration.touchSlop
                     val down = awaitFirstDown(requireUnconsumed = false)
-                    val startX = down.position.x
+                    val startPos = down.position
                     val startDividerX = latestWidth * latestSplit
                     var mode = when {
-                        latestCompare && scale <= 1.01f -> GestureMode.SPLIT
-                        latestCompare && abs(startX - startDividerX) <= dividerGrabRadiusPx -> GestureMode.SPLIT
+                        !latestCompare && scale > 1.01f -> GestureMode.PAN
+                        latestCompare && scale > 1.01f && abs(startPos.x - startDividerX) <= dividerGrabRadiusPx -> GestureMode.SPLIT
                         scale > 1.01f -> GestureMode.PAN
-                        else -> GestureMode.SPLIT
+                        else -> GestureMode.UNDECIDED
                     }
 
                     do {
@@ -167,6 +171,21 @@ fun BeforeAfterCanvas(
                             scale = nextScale
                             panOffset = clampPan(panOffset + panChange, nextScale)
                             event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        } else if (mode == GestureMode.UNDECIDED) {
+                            val change = pressed.first()
+                            val dx = change.position.x - startPos.x
+                            val dy = change.position.y - startPos.y
+                            if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
+                                if (latestCompare && abs(dx) > abs(dy)) {
+                                    mode = GestureMode.SPLIT
+                                    val frac = (change.position.x / latestWidth.toFloat()).coerceIn(0.05f, 0.95f)
+                                    latestOnSplitChange(frac)
+                                    change.consume()
+                                } else {
+                                    // Vertical drag: leave unconsumed so parent EditorScreen verticalScroll handles it.
+                                    mode = GestureMode.YIELD
+                                }
+                            }
                         } else if (mode == GestureMode.SPLIT && latestCompare) {
                             val change = pressed.first()
                             if (change.positionChanged()) {
@@ -184,7 +203,7 @@ fun BeforeAfterCanvas(
                             // Ignore trailing single-finger lift right after a pinch gesture.
                             event.changes.forEach { if (it.positionChanged()) it.consume() }
                         }
-                    } while (event.changes.any { it.pressed })
+                    } while (mode != GestureMode.YIELD && event.changes.any { it.pressed })
                 }
             }
     ) {
@@ -253,12 +272,26 @@ fun BeforeAfterCanvas(
         // Split handle & divider line
         if (compareEnabled && originalBitmap != null && !showOnlyBefore) {
             val lineX = (containerWidthPx * clampedSplit).roundToInt()
-            // Invisible 48.dp hit-zone centered on the divider for effortless grabbing
+            // Dedicated 48.dp hit-zone centered on the divider takes priority over scroll/canvas gestures
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
                     .offset { IntOffset(lineX - (touchTargetWidthPx / 2f).roundToInt(), 0) }
-                    .width(48.dp),
+                    .width(48.dp)
+                    .pointerInput(Unit) {
+                        detectHorizontalDragGestures(
+                            onDragStart = {
+                                handleDragX = latestWidth * latestSplit
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                val minX = latestWidth * 0.05f
+                                val maxX = latestWidth * 0.95f
+                                handleDragX = (handleDragX + dragAmount).coerceIn(minX, maxX)
+                                latestOnSplitChange((handleDragX / latestWidth.toFloat()).coerceIn(0.05f, 0.95f))
+                            }
+                        )
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 Box(
@@ -389,9 +422,11 @@ fun BeforeAfterCanvas(
 }
 
 private enum class GestureMode {
+    UNDECIDED,
     SPLIT,
     PAN,
-    PINCH
+    PINCH,
+    YIELD
 }
 
 @Composable

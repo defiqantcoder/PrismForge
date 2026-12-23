@@ -41,6 +41,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -460,6 +464,8 @@ internal fun AutoEnhancePanel(
     onToggleFeature: (String) -> Unit,
     useGrid: Boolean = false
 ) {
+    var dragStartParams by remember { mutableStateOf<EditParams?>(null) }
+
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         PrecisionSlider(
             label = "Enhancement Strength",
@@ -467,8 +473,12 @@ internal fun AutoEnhancePanel(
             value = params.enhancementStrength.toFloat(),
             valueRange = 0f..100f,
             bipolar = false,
+            onDragStart = { dragStartParams = params },
             onValueChange = { v -> onStrengthChange(v.roundToInt()) },
-            onDragEnd = { onCommitStep("Auto Enhance Strength", params) }
+            onDragEnd = {
+                dragStartParams?.let { onCommitStep("Auto Enhance Strength", it) }
+                dragStartParams = null
+            }
         )
 
         if (useGrid) {

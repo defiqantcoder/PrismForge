@@ -32,6 +32,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +50,7 @@ import com.prismforge.app.ui.components.ConnectedStatusPill
 import com.prismforge.app.ui.components.PrismPrimaryButton
 import com.prismforge.app.ui.theme.CardBorder
 import com.prismforge.app.ui.theme.CardSurface
+import com.prismforge.app.ui.theme.ErrorColor
 import com.prismforge.app.ui.theme.MonoSm
 import com.prismforge.app.ui.theme.MonoXs
 import com.prismforge.app.ui.theme.ObsidianBg
@@ -84,6 +86,7 @@ fun FoldableEditorScreen(
     onSelectSnapshot: (EditSnapshot) -> Unit,
     onPromptChange: (String) -> Unit,
     onApplyPrompt: (String) -> Unit,
+    onDismissModelError: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -229,6 +232,35 @@ fun FoldableEditorScreen(
                             style = MonoXs,
                             color = Primary
                         )
+                    }
+                }
+
+                if (!uiState.activeEngineStatus.lastModelError.isNullOrBlank()) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = CardSurface,
+                        border = BorderStroke(1.dp, ErrorColor.copy(alpha = 0.55f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = uiState.activeEngineStatus.lastModelError,
+                                style = MonoXs,
+                                color = ErrorColor,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = onDismissModelError) {
+                                Text("Dismiss", style = MaterialTheme.typography.labelSmall, color = OnSurface)
+                            }
+                        }
                     }
                 }
             }

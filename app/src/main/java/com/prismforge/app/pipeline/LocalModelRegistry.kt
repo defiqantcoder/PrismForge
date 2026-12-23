@@ -61,7 +61,8 @@ object LocalModelRegistry {
 
     const val ASSETS_MODELS_DIR = "models"
     const val MANIFEST_FILE_NAME = "models_manifest.json"
-    const val MIN_MODEL_BYTES = 100L * 1024L // Reject tiny HTML/redirect stubs (< 100 KB)
+    const val MIN_MODEL_BYTES = 100L * 1024L // Reject tiny ONNX HTML/redirect stubs (< 100 KB)
+    const val MIN_TFLITE_BYTES = 16L * 1024L // Compact LiteRT FlatBuffer models (magic verified)
 
     val supportedModels: List<ModelSpec> = listOf(
         ModelSpec(
@@ -307,7 +308,9 @@ object LocalModelRegistry {
     fun validateModelHeader(file: File, expectedFileName: String): String? {
         if (!file.exists()) return "File missing"
         val size = file.length()
-        if (size < MIN_MODEL_BYTES) {
+        val isTflite = expectedFileName.endsWith(".tflite", ignoreCase = true)
+        val minBytes = if (isTflite) MIN_TFLITE_BYTES else MIN_MODEL_BYTES
+        if (size < minBytes) {
             return "File too small (${formatFileSize(size)}) — likely an incomplete redirect or error page"
         }
         val head = ByteArray(64)

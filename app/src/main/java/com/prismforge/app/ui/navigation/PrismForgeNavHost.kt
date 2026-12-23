@@ -144,7 +144,8 @@ fun PrismForgeNavHost(
                         onResetAdjustments = viewModel::resetAdjustments,
                         onSelectSnapshot = viewModel::selectSnapshot,
                         onPromptChange = viewModel::updatePromptDraft,
-                        onApplyPrompt = { prompt -> viewModel.submitAiPrompt(prompt) }
+                        onApplyPrompt = { prompt -> viewModel.submitAiPrompt(prompt) },
+                        onDismissModelError = viewModel::dismissModelError
                     )
                 } else {
                     EditorScreen(

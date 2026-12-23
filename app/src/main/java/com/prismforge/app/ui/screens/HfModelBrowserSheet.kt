@@ -102,7 +102,9 @@ fun HfModelBrowserSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val isDownloadingForSlot = activeDownloadModelId == state.targetModelId
+    val activeDownloadingName = activeDownloadModelId?.let { id ->
+        LocalModelRegistry.supportedModels.firstOrNull { it.id == id }?.name ?: id
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -212,8 +214,8 @@ fun HfModelBrowserSheet(
                 }
             }
 
-            // Active download progress banner
-            if (isDownloadingForSlot) {
+            // Active download progress banner (shown for any downloading model across slots)
+            if (activeDownloadModelId != null) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
@@ -239,9 +241,14 @@ fun HfModelBrowserSheet(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Downloading… $downloadBytesLabel",
+                                text = "Downloading ${activeDownloadingName ?: "model"}… $downloadBytesLabel",
                                 style = MonoSm,
-                                color = OnSurfaceVariant
+                                color = OnSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp)
                             )
                             TextButton(
                                 onClick = onCancelDownload,

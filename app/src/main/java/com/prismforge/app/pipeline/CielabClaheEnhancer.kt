@@ -357,23 +357,32 @@ class CielabClaheEnhancer(
             } else 0f
 
             // Compute mean scene luminance to drive Zero-DCE low-light curve recovery.
+            // When Zero-DCE LiteRT weights are installed, allow activation up to meanL < 78f
+            // (gently attenuated above 50f) so normal indoor/daylight shots visibly use the model.
             val meanL = if (gridCount > 0) (sumL / gridCount).toFloat() else 50f
-            val zeroDceAlpha = if (params.enhancementStrength > 0 && meanL < 50f) {
+            val hasZeroDceWeights = zeroDceRunner?.hasInstalledWeights() == true
+            val zeroDceAlpha = if (params.enhancementStrength > 0 && (meanL < 50f || (hasZeroDceWeights && meanL < 78f))) {
                 val strengthScale = params.enhancementStrength / 100f
-                val runnerAlpha = try {
-                    zeroDceRunner?.estimateCurveAlpha(source)
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (t: Throwable) {
-                    fallbackErr = "Zero-DCE LiteRT fallback: ${t.javaClass.simpleName}: ${t.message}"
-                    null
-                }
+                val runnerAlpha = if (hasZeroDceWeights) {
+                    try {
+                        zeroDceRunner.estimateCurveAlpha(source)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        fallbackErr = "Zero-DCE LiteRT fallback: ${t.javaClass.simpleName}: ${t.message}"
+                        null
+                    }
+                } else null
+                val attenuation = if (meanL <= 50f) 1f else ((78f - meanL) / 28f).coerceIn(0f, 1f)
                 val predictedAlpha = if (runnerAlpha != null) {
                     usedColorLabel = "Zero-DCE LiteRT"
-                    runnerAlpha
-                } else {
+                    runnerAlpha * attenuation
+                } else if (meanL < 50f) {
                     zeroDceRunner?.lastError?.let { fallbackErr = it }
                     LowLightDenoiseStage.autoZeroDceAlpha(meanL)
+                } else {
+                    zeroDceRunner?.lastError?.let { fallbackErr = it }
+                    0f
                 }
                 predictedAlpha * strengthScale
             } else 0f

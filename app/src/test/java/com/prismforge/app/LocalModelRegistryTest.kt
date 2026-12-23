@@ -89,6 +89,22 @@ class LocalModelRegistryTest {
                 writeBytes(bytes)
             }
             assertEquals(null, LocalModelRegistry.validateModelHeader(goodTflite, "zero_dce.tflite"))
+
+            // Compact valid TFLite header (20 KB >= 16 KB minimum, e.g., zerodce_512.tflite)
+            val compactTflite = java.io.File(tempDir, "compact.tflite").apply {
+                val bytes = ByteArray(20 * 1024)
+                "TFL3".toByteArray(Charsets.US_ASCII).copyInto(bytes, 4)
+                writeBytes(bytes)
+            }
+            assertEquals(null, LocalModelRegistry.validateModelHeader(compactTflite, "zero_dce.tflite"))
+
+            // Too-small TFLite file (10 KB < 16 KB minimum)
+            val tooSmallTflite = java.io.File(tempDir, "small.tflite").apply {
+                val bytes = ByteArray(10 * 1024)
+                "TFL3".toByteArray(Charsets.US_ASCII).copyInto(bytes, 4)
+                writeBytes(bytes)
+            }
+            assertTrue(LocalModelRegistry.validateModelHeader(tooSmallTflite, "zero_dce.tflite") != null)
         } finally {
             tempDir.deleteRecursively()
         }

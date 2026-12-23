@@ -103,19 +103,30 @@ object TileProcessor {
             val processed = transform(crop, spec)
             if (crop !== source) crop.recycle()
 
+            // Normalize processed tile size if a model outputs a different scale factor (e.g., 4x model in 2x/1x slot).
+            val expectedW = spec.width * scaleFactor
+            val expectedH = spec.height * scaleFactor
+            val normalized = if (processed.width != expectedW || processed.height != expectedH) {
+                val scaled = Bitmap.createScaledBitmap(processed, expectedW, expectedH, true)
+                if (scaled !== processed && processed !== source) processed.recycle()
+                scaled
+            } else {
+                processed
+            }
+
             // Trim half the overlap on interior edges to avoid seam artifacts.
             val cropLeft = if (spec.left > 0) trimHalf else 0
             val cropTop = if (spec.top > 0) trimHalf else 0
             val cropRightTrim = if (spec.right < source.width) trimHalf else 0
             val cropBottomTrim = if (spec.bottom < source.height) trimHalf else 0
 
-            val drawW = (processed.width - cropLeft - cropRightTrim).coerceAtLeast(1)
-            val drawH = (processed.height - cropTop - cropBottomTrim).coerceAtLeast(1)
+            val drawW = (normalized.width - cropLeft - cropRightTrim).coerceAtLeast(1)
+            val drawH = (normalized.height - cropTop - cropBottomTrim).coerceAtLeast(1)
 
             val trimmed = if (cropLeft != 0 || cropTop != 0 || cropRightTrim != 0 || cropBottomTrim != 0) {
-                Bitmap.createBitmap(processed, cropLeft, cropTop, drawW, drawH)
+                Bitmap.createBitmap(normalized, cropLeft, cropTop, drawW, drawH)
             } else {
-                processed
+                normalized
             }
 
             canvas.drawBitmap(
@@ -125,8 +136,8 @@ object TileProcessor {
                 paint
             )
 
-            if (trimmed !== processed) trimmed.recycle()
-            if (processed !== source) processed.recycle()
+            if (trimmed !== normalized) trimmed.recycle()
+            if (normalized !== source) normalized.recycle()
 
             onTileProgress(idx + 1, specs.size)
         }
