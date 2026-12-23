@@ -17,7 +17,9 @@ data class ModelSpec(
     val runtime: String,
     val approxSizeLabel: String,
     val defaultHfQuery: String,
-    val defaultHfFilter: HfFormatFilter
+    val defaultHfFilter: HfFormatFilter,
+    val recommendedRepoId: String,
+    val recommendedFileName: String
 )
 
 /**
@@ -35,8 +37,10 @@ object LocalModelRegistry {
             fileName = "zero_dce.tflite",
             runtime = "LiteRT",
             approxSizeLabel = "12.4 MB",
-            defaultHfQuery = "zero-dce tflite",
-            defaultHfFilter = HfFormatFilter.TFLITE
+            defaultHfQuery = "zero-dce litert",
+            defaultHfFilter = HfFormatFilter.ALL,
+            recommendedRepoId = "mlboydaisuke/zero-dce-litert",
+            recommendedFileName = "zerodce_512.tflite"
         ),
         ModelSpec(
             id = "nafnet",
@@ -45,7 +49,9 @@ object LocalModelRegistry {
             runtime = "ONNX",
             approxSizeLabel = "28.1 MB",
             defaultHfQuery = "nafnet onnx",
-            defaultHfFilter = HfFormatFilter.ONNX
+            defaultHfFilter = HfFormatFilter.ALL,
+            recommendedRepoId = "kurzemnieks/nafnet-gopro-onnx",
+            recommendedFileName = "nafnet_gopro_width64.onnx"
         ),
         ModelSpec(
             id = "realesrgan_fast",
@@ -53,8 +59,10 @@ object LocalModelRegistry {
             fileName = "realesrgan_fast_x2.onnx",
             runtime = "ONNX",
             approxSizeLabel = "16.8 MB",
-            defaultHfQuery = "realesrgan x2 onnx",
-            defaultHfFilter = HfFormatFilter.ONNX
+            defaultHfQuery = "realesrgan onnx",
+            defaultHfFilter = HfFormatFilter.ALL,
+            recommendedRepoId = "Heliosoph/realesrgan-onnx",
+            recommendedFileName = "realesr-general-x4v3.onnx"
         ),
         ModelSpec(
             id = "realesrgan_v4",
@@ -62,8 +70,10 @@ object LocalModelRegistry {
             fileName = "realesrgan_x4.onnx",
             runtime = "ONNX",
             approxSizeLabel = "64.0 MB",
-            defaultHfQuery = "realesrgan x4 onnx",
-            defaultHfFilter = HfFormatFilter.ONNX
+            defaultHfQuery = "realesrgan x4plus",
+            defaultHfFilter = HfFormatFilter.ALL,
+            recommendedRepoId = "othytenk/realesrgan-x4plus",
+            recommendedFileName = "realesrgan_x4plus_fp16.onnx"
         )
     )
 

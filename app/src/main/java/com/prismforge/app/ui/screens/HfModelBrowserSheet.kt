@@ -250,6 +250,72 @@ fun HfModelBrowserSheet(
                 }
             }
 
+            // Recommended Verified Models quick-pick section (one-tap download without searching)
+            val recommendedSpecs = LocalModelRegistry.supportedModels.sortedByDescending {
+                it.id == state.targetModelId
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Recommended Verified Models",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = OnSurfaceVariant
+                )
+                recommendedSpecs.take(1).forEach { spec ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = CardSurface,
+                        border = BorderStroke(1.5.dp, VioletAccent)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = spec.recommendedRepoId,
+                                    style = MonoSm,
+                                    color = OnSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${spec.recommendedFileName} → ${spec.fileName}",
+                                    style = MonoXs,
+                                    color = Primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            PrismPrimaryButton(
+                                text = "Download",
+                                onClick = {
+                                    onDownloadFile(spec.recommendedRepoId, spec.recommendedFileName, spec.id)
+                                },
+                                enabled = activeDownloadModelId == null,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
             // Results area
             when {
                 state.isSearching -> {

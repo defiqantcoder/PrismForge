@@ -119,7 +119,7 @@ class HuggingFaceModelClient {
     suspend fun searchModels(
         query: String,
         token: String?,
-        filter: HfFormatFilter = HfFormatFilter.ONNX
+        filter: HfFormatFilter = HfFormatFilter.ALL
     ): Result<List<HfModelRepo>> = withContext(Dispatchers.IO) {
         runCatching {
             val trimmedQuery = query.trim()
