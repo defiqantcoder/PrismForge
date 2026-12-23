@@ -1,19 +1,44 @@
 package com.prismforge.app.data
 
+import androidx.compose.runtime.Immutable
 import com.prismforge.app.pipeline.LocalModelRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionSpec
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.net.URI
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
+
+enum class HfFormatFilter(val label: String, val apiFilter: String?) {
+    ALL("All", null),
+    ONNX("ONNX", "onnx"),
+    TFLITE("TFLite", "tflite")
+}
+
+@Immutable
+data class HfModelRepo(
+    val id: String,
+    val author: String,
+    val modelName: String,
+    val downloads: Long,
+    val likes: Long = 0L,
+    val isGated: Boolean = false
+)
+
+@Immutable
+data class HfModelFile(
+    val rfilename: String,
+    val sizeBytes: Long? = null
+)
 
 sealed class HfVerifyResult {
     data class Success(val username: String) : HfVerifyResult()
@@ -27,7 +52,7 @@ sealed class HfDownloadResult {
 
 /**
  * Strictly opt-in HTTPS-only Hugging Face Hub client used exclusively from Settings when
- * the user explicitly taps **Verify Token** or **Download**.
+ * the user explicitly taps **Verify Token**, **Browse HF**, or **Download**.
  *
  * Security guarantees:
  * - Enforces HTTPS (`ConnectionSpec.MODERN_TLS`).
@@ -91,6 +116,74 @@ class HuggingFaceModelClient {
         }
     }
 
+    suspend fun searchModels(
+        query: String,
+        token: String?,
+        filter: HfFormatFilter = HfFormatFilter.ONNX
+    ): Result<List<HfModelRepo>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val trimmedQuery = query.trim()
+            val urlBuilder = API_MODELS_BASE.toHttpUrl().newBuilder()
+                .addQueryParameter("sort", "downloads")
+                .addQueryParameter("direction", "-1")
+                .addQueryParameter("limit", "15")
+
+            if (trimmedQuery.isNotEmpty()) {
+                urlBuilder.addQueryParameter("search", trimmedQuery)
+            }
+            if (filter.apiFilter != null) {
+                urlBuilder.addQueryParameter("filter", filter.apiFilter)
+            }
+
+            val reqBuilder = Request.Builder()
+                .url(urlBuilder.build())
+                .get()
+            if (!token.isNullOrBlank()) {
+                reqBuilder.header("Authorization", "Bearer ${token.trim()}")
+            }
+
+            client.newCall(reqBuilder.build()).execute().use { response ->
+                if (!response.isSuccessful) {
+                    error("Hugging Face search failed (HTTP ${response.code}).")
+                }
+                parseSearchResults(response.body.string())
+            }
+        }
+    }
+
+    suspend fun listModelFiles(
+        repoId: String,
+        token: String?
+    ): Result<List<HfModelFile>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanRepoId = repoId.trim().trim('/')
+            require(isValidRepoId(cleanRepoId)) { "Invalid repository id: $repoId" }
+
+            val urlBuilder = API_MODELS_BASE.toHttpUrl().newBuilder()
+            cleanRepoId.split('/').forEach { segment ->
+                urlBuilder.addPathSegment(segment)
+            }
+            urlBuilder.addQueryParameter("blobs", "true")
+
+            val reqBuilder = Request.Builder()
+                .url(urlBuilder.build())
+                .get()
+            if (!token.isNullOrBlank()) {
+                reqBuilder.header("Authorization", "Bearer ${token.trim()}")
+            }
+
+            client.newCall(reqBuilder.build()).execute().use { response ->
+                if (!response.isSuccessful) {
+                    val hint = if (response.code == 401 || response.code == 403) {
+                        " (Check your HF token or accept the repo license)"
+                    } else ""
+                    error("Could not list model files (HTTP ${response.code})$hint.")
+                }
+                parseModelFiles(response.body.string())
+            }
+        }
+    }
+
     suspend fun downloadModel(
         url: String,
         modelId: String,
@@ -133,7 +226,7 @@ class HuggingFaceModelClient {
                 val contentType = response.header("Content-Type").orEmpty().lowercase()
                 if (contentType.contains("text/html")) {
                     return@withContext HfDownloadResult.Failure(
-                        "Server returned an HTML page instead of a model binary. Use the direct /resolve/main/ URL."
+                        "Server returned an HTML page instead of a model binary."
                     )
                 }
 
@@ -198,8 +291,61 @@ class HuggingFaceModelClient {
             ?: obj.optString("fullname").takeIf { it.isNotBlank() }
     }.getOrNull()
 
+    internal fun parseSearchResults(rawJson: String): List<HfModelRepo> {
+        val array = JSONArray(rawJson)
+        return buildList {
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val id = obj.optString("id").takeIf { it.isNotBlank() }
+                    ?: obj.optString("modelId").takeIf { it.isNotBlank() }
+                    ?: continue
+                val author = obj.optString("author").takeIf { it.isNotBlank() }
+                    ?: id.substringBefore('/', "")
+                val name = id.substringAfter('/', id)
+                val gatedValue = obj.opt("gated")
+                val isGated = gatedValue == true || (gatedValue is String && gatedValue != "false" && gatedValue.isNotBlank())
+
+                add(
+                    HfModelRepo(
+                        id = id,
+                        author = author,
+                        modelName = name,
+                        downloads = obj.optLong("downloads", 0L),
+                        likes = obj.optLong("likes", 0L),
+                        isGated = isGated
+                    )
+                )
+            }
+        }
+    }
+
+    internal fun parseModelFiles(rawJson: String): List<HfModelFile> {
+        val root = JSONObject(rawJson)
+        val siblings = root.optJSONArray("siblings") ?: return emptyList()
+        return buildList {
+            for (i in 0 until siblings.length()) {
+                val obj = siblings.optJSONObject(i) ?: continue
+                val filename = obj.optString("rfilename")
+                if (filename.isBlank()) continue
+                val lower = filename.lowercase()
+                if (!lower.endsWith(".onnx") && !lower.endsWith(".tflite")) continue
+
+                val directSize = if (obj.has("size") && !obj.isNull("size")) obj.optLong("size", -1L) else -1L
+                val lfsSize = obj.optJSONObject("lfs")?.optLong("size", -1L) ?: -1L
+                val resolvedSize = when {
+                    directSize > 0L -> directSize
+                    lfsSize > 0L -> lfsSize
+                    else -> null
+                }
+
+                add(HfModelFile(rfilename = filename, sizeBytes = resolvedSize))
+            }
+        }.sortedBy { it.rfilename.lowercase() }
+    }
+
     companion object {
         private const val WHOAMI_ENDPOINT = "https://huggingface.co/api/whoami-v2"
+        private const val API_MODELS_BASE = "https://huggingface.co/api/models"
         private const val DEFAULT_BUFFER_BYTES = 32 * 1024
 
         val ALLOWED_HOSTS: Set<String> = setOf(
@@ -209,6 +355,28 @@ class HuggingFaceModelClient {
             "hf.co",
             "cas-bridge.xethub.hf.co"
         )
+
+        fun isValidRepoId(repoId: String): Boolean {
+            val parts = repoId.split('/')
+            return parts.size in 1..2 && parts.all { part ->
+                part.isNotBlank() && part != "." && part != ".." && !part.contains('\\')
+            }
+        }
+
+        fun buildResolveUrl(repoId: String, rfilename: String): String {
+            val cleanRepo = repoId.trim().trim('/')
+            val cleanFile = rfilename.trim().trimStart('/')
+            require(isValidRepoId(cleanRepo)) { "Invalid repoId: $repoId" }
+            require(cleanFile.isNotEmpty() && !cleanFile.contains("..")) { "Invalid filename: $rfilename" }
+
+            val builder = "https://huggingface.co".toHttpUrl().newBuilder()
+            cleanRepo.split('/').forEach { builder.addPathSegment(it) }
+            builder.addPathSegment("resolve")
+            builder.addPathSegment("main")
+            cleanFile.split('/').forEach { builder.addPathSegment(it) }
+            builder.addQueryParameter("download", "true")
+            return builder.build().toString()
+        }
 
         fun isAllowedDownloadUrl(rawUrl: String): Boolean {
             val trimmed = rawUrl.trim()

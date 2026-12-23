@@ -24,6 +24,7 @@ import com.prismforge.app.ui.screens.EditorScreen
 import com.prismforge.app.ui.screens.ExportSheet
 import com.prismforge.app.ui.screens.FoldableEditorScreen
 import com.prismforge.app.ui.screens.FullGalleryScreen
+import com.prismforge.app.ui.screens.HfModelBrowserSheet
 import com.prismforge.app.ui.screens.HomeScreen
 import com.prismforge.app.ui.screens.PocketPalFallbackDialog
 import com.prismforge.app.ui.screens.SettingsScreen
@@ -207,7 +208,7 @@ fun PrismForgeNavHost(
                     onSaveHfToken = viewModel::saveHfToken,
                     onVerifyHfToken = viewModel::verifyHfToken,
                     onClearHfToken = viewModel::clearHfToken,
-                    onDownloadModel = viewModel::downloadLocalModel,
+                    onBrowseHfModel = viewModel::openHfBrowserForSlot,
                     onCancelModelDownload = viewModel::cancelModelDownload,
                     onImportModel = { modelId ->
                         pendingModelImportId = modelId
@@ -221,6 +222,23 @@ fun PrismForgeNavHost(
                     onBack = { navController.popBackStack() }
                 )
             }
+        }
+
+        // Modal Bottom Sheet: PocketPal-style Hugging Face Model Browser
+        if (uiState.hfBrowserState.isOpen) {
+            HfModelBrowserSheet(
+                state = uiState.hfBrowserState,
+                activeDownloadModelId = uiState.activeDownloadModelId,
+                downloadProgress = uiState.hfDownloadProgress,
+                downloadBytesLabel = uiState.hfDownloadBytesLabel,
+                onQueryChange = viewModel::updateHfBrowserQuery,
+                onFilterChange = { filter -> viewModel.searchHfModels(filter = filter) },
+                onSearch = { viewModel.searchHfModels() },
+                onSelectRepo = viewModel::selectHfRepo,
+                onDownloadFile = viewModel::downloadHfFile,
+                onCancelDownload = viewModel::cancelModelDownload,
+                onDismiss = viewModel::closeHfBrowser
+            )
         }
 
         // Modal Bottom Sheet: Local AI Assistant (PocketPal Bridge)

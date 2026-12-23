@@ -19,7 +19,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -90,7 +89,7 @@ fun SettingsScreen(
     onSaveHfToken: (String) -> Unit,
     onVerifyHfToken: (String?) -> Unit,
     onClearHfToken: () -> Unit,
-    onDownloadModel: (modelId: String, url: String) -> Unit,
+    onBrowseHfModel: (modelId: String, defaultQuery: String) -> Unit,
     onCancelModelDownload: () -> Unit,
     onImportModel: (String) -> Unit,
     onRemoveModel: (String) -> Unit,
@@ -103,8 +102,6 @@ fun SettingsScreen(
 ) {
     var hfTokenInput by remember { mutableStateOf("") }
     var showHfToken by remember { mutableStateOf(false) }
-    var downloadDialogModel by remember { mutableStateOf<LocalModelInfo?>(null) }
-    var downloadUrlInput by remember { mutableStateOf("") }
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -478,10 +475,10 @@ fun SettingsScreen(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        val spec = LocalModelRegistry.supportedModels.firstOrNull { it.id == model.id }
                                         OutlinedButton(
                                             onClick = {
-                                                downloadUrlInput = ""
-                                                downloadDialogModel = model
+                                                onBrowseHfModel(model.id, spec?.defaultHfQuery ?: model.name)
                                             },
                                             enabled = activeDownloadModelId == null,
                                             shape = CircleShape,
@@ -489,7 +486,7 @@ fun SettingsScreen(
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                                         ) {
                                             Text(
-                                                text = "Download",
+                                                text = "Browse HF",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = OnSurface
                                             )
@@ -588,77 +585,13 @@ fun SettingsScreen(
                 border = BorderStroke(1.dp, CardBorder)
             ) {
                 Text(
-                    text = "Zero cloud APIs, analytics, or content filters are bundled. External HTTPS is allowed only when you manually tap Verify Token or Download in Settings.",
+                    text = "Zero cloud APIs, analytics, or content filters are bundled. External HTTPS is allowed only when you manually tap Verify Token, Browse HF, or Download in Settings.",
                     style = MaterialTheme.typography.bodySmall,
                     color = OnSurfaceVariant,
                     modifier = Modifier.padding(12.dp)
                 )
             }
         }
-    }
-
-    val targetModel = downloadDialogModel
-    if (targetModel != null) {
-        val spec = LocalModelRegistry.supportedModels.firstOrNull { it.id == targetModel.id }
-        AlertDialog(
-            onDismissRequest = { downloadDialogModel = null },
-            containerColor = CardSurface,
-            title = {
-                Text(
-                    text = "Download ${targetModel.name}",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = OnSurface
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Paste a direct HTTPS URL from huggingface.co ending in /resolve/main/…. Saved locally as ${spec?.fileName ?: targetModel.id}.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = OnSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = downloadUrlInput,
-                        onValueChange = { downloadUrlInput = it },
-                        singleLine = true,
-                        placeholder = {
-                            Text(
-                                text = "https://huggingface.co/owner/repo/resolve/main/${spec?.fileName ?: "model.onnx"}",
-                                style = MonoSm,
-                                color = OnSurfaceVariant
-                            )
-                        },
-                        textStyle = MonoSm.copy(color = OnSurface),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = ObsidianBg,
-                            unfocusedContainerColor = ObsidianBg,
-                            focusedBorderColor = VioletAccent,
-                            unfocusedBorderColor = CardBorder,
-                            focusedTextColor = OnSurface,
-                            unfocusedTextColor = OnSurface
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                PrismPrimaryButton(
-                    text = "Download",
-                    onClick = {
-                        onDownloadModel(targetModel.id, downloadUrlInput)
-                        downloadDialogModel = null
-                    },
-                    enabled = downloadUrlInput.isNotBlank(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
-                )
-            },
-            dismissButton = {
-                TextButton(onClick = { downloadDialogModel = null }) {
-                    Text("Cancel", color = OnSurfaceVariant)
-                }
-            }
-        )
     }
 }
 

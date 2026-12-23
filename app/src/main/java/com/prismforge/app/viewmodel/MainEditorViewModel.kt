@@ -8,11 +8,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.prismforge.app.data.ExifUtils
 import com.prismforge.app.data.HfDownloadResult
+import com.prismforge.app.data.HfFormatFilter
 import com.prismforge.app.data.HfTokenStore
 import com.prismforge.app.data.HfVerifyResult
 import com.prismforge.app.data.HistoryStore
 import com.prismforge.app.data.HuggingFaceModelClient
 import com.prismforge.app.data.PersistedPhotoRecord
+import com.prismforge.app.ui.screens.HfBrowserState
 import com.prismforge.app.data.PocketPalClient
 import com.prismforge.app.data.PocketPalResult
 import com.prismforge.app.data.SampleGallery
@@ -116,7 +118,8 @@ data class EditorUiState(
     val hfTokenBusy: Boolean = false,
     val hfDownloadProgress: Float = 0f,
     val hfDownloadBytesLabel: String = "",
-    val activeDownloadModelId: String? = null
+    val activeDownloadModelId: String? = null,
+    val hfBrowserState: HfBrowserState = HfBrowserState()
 )
 
 class MainEditorViewModel(application: Application) : AndroidViewModel(application) {
@@ -128,6 +131,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
     private val preferencesRepository = UserPreferencesRepository(application)
     private var activePhotoId: String = SampleGallery.items.first().id
     private var modelDownloadJob: Job? = null
+    private var hfSearchJob: Job? = null
     private val onnxSessionCache = OnnxSessionCache()
     private val nafnetDenoiser = OnnxNafnetDenoiser(
         context = application,
@@ -1128,6 +1132,156 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun openHfBrowserForSlot(modelId: String, defaultQuery: String? = null) {
+        val spec = LocalModelRegistry.supportedModels.firstOrNull { it.id == modelId } ?: return
+        val query = defaultQuery ?: spec.defaultHfQuery
+        val filter = spec.defaultHfFilter
+        _uiState.update {
+            it.copy(
+                hfBrowserState = HfBrowserState(
+                    isOpen = true,
+                    targetModelId = spec.id,
+                    targetModelName = spec.name,
+                    targetFileName = spec.fileName,
+                    query = query,
+                    filter = filter
+                )
+            )
+        }
+        searchHfModels(query, filter)
+    }
+
+    fun closeHfBrowser() {
+        hfSearchJob?.cancel()
+        _uiState.update { it.copy(hfBrowserState = it.hfBrowserState.copy(isOpen = false)) }
+    }
+
+    fun updateHfBrowserQuery(query: String) {
+        _uiState.update { it.copy(hfBrowserState = it.hfBrowserState.copy(query = query)) }
+    }
+
+    fun searchHfModels(query: String? = null, filter: HfFormatFilter? = null) {
+        val current = _uiState.value.hfBrowserState
+        val resolvedQuery = (query ?: current.query).trim()
+        val resolvedFilter = filter ?: current.filter
+        val token = hfTokenStore.readToken()
+
+        hfSearchJob?.cancel()
+        _uiState.update {
+            it.copy(
+                hfBrowserState = it.hfBrowserState.copy(
+                    query = resolvedQuery,
+                    filter = resolvedFilter,
+                    isSearching = true,
+                    searchError = null,
+                    expandedRepoId = null,
+                    filesError = null
+                )
+            )
+        }
+
+        hfSearchJob = viewModelScope.launch {
+            val result = hfModelClient.searchModels(
+                query = resolvedQuery,
+                token = token,
+                filter = resolvedFilter
+            )
+            result.fold(
+                onSuccess = { repos ->
+                    _uiState.update {
+                        it.copy(
+                            hfBrowserState = it.hfBrowserState.copy(
+                                isSearching = false,
+                                repos = repos,
+                                searchError = null
+                            )
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            hfBrowserState = it.hfBrowserState.copy(
+                                isSearching = false,
+                                repos = emptyList(),
+                                searchError = err.message ?: "Hugging Face search failed."
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun selectHfRepo(repoId: String) {
+        val current = _uiState.value.hfBrowserState
+        if (current.expandedRepoId == repoId) {
+            _uiState.update { it.copy(hfBrowserState = it.hfBrowserState.copy(expandedRepoId = null, filesError = null)) }
+            return
+        }
+
+        val cached = current.filesByRepo[repoId]
+        if (cached != null) {
+            _uiState.update {
+                it.copy(
+                    hfBrowserState = it.hfBrowserState.copy(
+                        expandedRepoId = repoId,
+                        isLoadingFiles = false,
+                        filesError = null
+                    )
+                )
+            }
+            return
+        }
+
+        val token = hfTokenStore.readToken()
+        _uiState.update {
+            it.copy(
+                hfBrowserState = it.hfBrowserState.copy(
+                    expandedRepoId = repoId,
+                    isLoadingFiles = true,
+                    filesError = null
+                )
+            )
+        }
+
+        viewModelScope.launch {
+            val result = hfModelClient.listModelFiles(repoId, token)
+            result.fold(
+                onSuccess = { files ->
+                    _uiState.update { state ->
+                        state.copy(
+                            hfBrowserState = state.hfBrowserState.copy(
+                                isLoadingFiles = false,
+                                filesByRepo = state.hfBrowserState.filesByRepo + (repoId to files),
+                                filesError = null
+                            )
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { state ->
+                        state.copy(
+                            hfBrowserState = state.hfBrowserState.copy(
+                                isLoadingFiles = false,
+                                filesError = err.message ?: "Could not load repository files."
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun downloadHfFile(repoId: String, fileName: String, targetModelId: String) {
+        val url = runCatching { HuggingFaceModelClient.buildResolveUrl(repoId, fileName) }.getOrNull()
+        if (url == null) {
+            _uiState.update { it.copy(modelImportFeedback = "Invalid Hugging Face file path.") }
+            return
+        }
+        downloadLocalModel(modelId = targetModelId, url = url)
+    }
+
     fun downloadLocalModel(modelId: String, url: String) {
         val context = getApplication<Application>()
         val modelsDir = java.io.File(context.filesDir, LocalModelRegistry.ASSETS_MODELS_DIR)
@@ -1232,6 +1386,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         previewJob?.cancel()
         tileProcessingJob?.cancel()
         modelDownloadJob?.cancel()
+        hfSearchJob?.cancel()
         onnxSessionCache.close()
         zeroDceRunner.close()
         super.onCleared()

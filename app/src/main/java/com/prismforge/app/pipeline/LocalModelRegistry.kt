@@ -2,6 +2,7 @@ package com.prismforge.app.pipeline
 
 import android.content.Context
 import android.net.Uri
+import com.prismforge.app.data.HfFormatFilter
 import com.prismforge.app.model.LocalModelInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -14,7 +15,9 @@ data class ModelSpec(
     val name: String,
     val fileName: String,
     val runtime: String,
-    val approxSizeLabel: String
+    val approxSizeLabel: String,
+    val defaultHfQuery: String,
+    val defaultHfFilter: HfFormatFilter
 )
 
 /**
@@ -31,28 +34,36 @@ object LocalModelRegistry {
             name = "Zero-DCE (Low-Light)",
             fileName = "zero_dce.tflite",
             runtime = "LiteRT",
-            approxSizeLabel = "12.4 MB"
+            approxSizeLabel = "12.4 MB",
+            defaultHfQuery = "zero-dce tflite",
+            defaultHfFilter = HfFormatFilter.TFLITE
         ),
         ModelSpec(
             id = "nafnet",
             name = "NAFNet (Denoise)",
             fileName = "nafnet_denoise.onnx",
             runtime = "ONNX",
-            approxSizeLabel = "28.1 MB"
+            approxSizeLabel = "28.1 MB",
+            defaultHfQuery = "nafnet onnx",
+            defaultHfFilter = HfFormatFilter.ONNX
         ),
         ModelSpec(
             id = "realesrgan_fast",
             name = "Real-ESRGAN Fast (2x)",
             fileName = "realesrgan_fast_x2.onnx",
             runtime = "ONNX",
-            approxSizeLabel = "16.8 MB"
+            approxSizeLabel = "16.8 MB",
+            defaultHfQuery = "realesrgan x2 onnx",
+            defaultHfFilter = HfFormatFilter.ONNX
         ),
         ModelSpec(
             id = "realesrgan_v4",
             name = "Real-ESRGAN v4 (4x)",
             fileName = "realesrgan_x4.onnx",
             runtime = "ONNX",
-            approxSizeLabel = "64.0 MB"
+            approxSizeLabel = "64.0 MB",
+            defaultHfQuery = "realesrgan x4 onnx",
+            defaultHfFilter = HfFormatFilter.ONNX
         )
     )
 
