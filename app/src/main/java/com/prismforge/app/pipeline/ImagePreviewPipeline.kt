@@ -11,6 +11,7 @@ import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.net.Uri
+import com.prismforge.app.data.ExifUtils
 import com.prismforge.app.model.EditParams
 import com.prismforge.app.model.HistogramData
 import kotlinx.coroutines.Dispatchers
@@ -76,7 +77,8 @@ object ImagePreviewPipeline {
                 null
             }) ?: return@withContext null
 
-            scaleDownIfNeeded(raw, MAX_PREVIEW_EDGE_PX)
+            val scaled = scaleDownIfNeeded(raw, MAX_PREVIEW_EDGE_PX)
+            if (uri != null) ExifUtils.applyOrientation(context, uri, scaled) else scaled
         }.getOrNull()
     }
 
@@ -103,7 +105,7 @@ object ImagePreviewPipeline {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            if (uri != null) {
+            val decoded: Bitmap = (if (uri != null) {
                 context.contentResolver.openInputStream(uri)?.use { stream ->
                     BitmapFactory.decodeStream(stream, null, opts)
                 }
@@ -111,7 +113,8 @@ object ImagePreviewPipeline {
                 BitmapFactory.decodeResource(context.resources, sampleDrawableRes, opts)
             } else {
                 null
-            }
+            }) ?: return@withContext null
+            if (uri != null) ExifUtils.applyOrientation(context, uri, decoded) else decoded
         }.getOrNull()
     }
 

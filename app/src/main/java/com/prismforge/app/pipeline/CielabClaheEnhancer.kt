@@ -306,6 +306,12 @@ class CielabClaheEnhancer : ColorEnhancer {
         val contrastFactor = 1f + (params.contrast / 100f) * 0.38f + (params.clarity / 100f) * 0.12f
         val dehazeDeepen = (params.dehaze / 100f) * 8f
 
+        // Compute mean scene luminance to drive automatic Zero-DCE low-light curve recovery
+        val meanL = if (count > 0) (lOrig.sum() / count) else 50f
+        val zeroDceAlpha = if (params.enhancementStrength > 0) {
+            LowLightDenoiseStage.autoZeroDceAlpha(meanL) * (params.enhancementStrength / 100f)
+        } else 0f
+
         val warmthShift = (params.warmth / 100f) * 14f
         val tintShift = (params.tint / 100f) * 12f
         val vibranceAmt = params.vibrance / 100f
@@ -316,6 +322,11 @@ class CielabClaheEnhancer : ColorEnhancer {
             val l0 = lOrig[i]
             // Blend original L* with CLAHE L*
             var l = l0 + (lClahe[i] - l0) * claheBlend
+
+            // Zero-DCE iterative low-light curve pass (lifts dark scenes naturally without clipping)
+            if (zeroDceAlpha > 0.01f) {
+                l = LowLightDenoiseStage.zeroDceCurve(l / 100f, zeroDceAlpha, iterations = 3) * 100f
+            }
 
             // Tone shaping (exposure, shadows, highlights, contrast, dehaze)
             l += evDeltaL
@@ -340,16 +351,25 @@ class CielabClaheEnhancer : ColorEnhancer {
         val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         result.setPixels(outPixels, 0, width, 0, 0, width, height)
 
+        // Optional edge-preserving bilateral denoise pass (fallback until NAFNet ONNX is installed)
+        val denoised = if (params.denoise > 0) {
+            val d = LowLightDenoiseStage.applyDenoise(result, params.denoise)
+            if (d !== result) result.recycle()
+            d
+        } else {
+            result
+        }
+
         // Apply optional vignette cleanly via shared Canvas overlay
         return if (params.vignette != 0) {
             val withVignette = ImagePreviewPipeline.applyParams(
-                result,
+                denoised,
                 EditParams(vignette = params.vignette)
             )
-            if (withVignette !== result) result.recycle()
+            if (withVignette !== denoised) denoised.recycle()
             withVignette
         } else {
-            result
+            denoised
         }
     }
 }

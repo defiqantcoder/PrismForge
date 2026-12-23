@@ -55,6 +55,7 @@ import com.prismforge.app.ui.theme.VioletAccent
 fun SettingsScreen(
     pocketPalState: PocketPalState,
     localModels: List<LocalModelInfo>,
+    modelImportFeedback: String?,
     gpuAccelerationEnabled: Boolean,
     tiledInferenceEnabled: Boolean,
     stripExifByDefault: Boolean,
@@ -62,6 +63,8 @@ fun SettingsScreen(
     onEndpointChange: (String) -> Unit,
     onTestConnection: () -> Unit,
     onPreviewFallbackDialog: () -> Unit,
+    onImportModel: (String) -> Unit,
+    onRemoveModel: (String) -> Unit,
     onGpuToggle: (Boolean) -> Unit,
     onTiledToggle: (Boolean) -> Unit,
     onStripExifToggle: (Boolean) -> Unit,
@@ -259,12 +262,36 @@ fun SettingsScreen(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = if (model.isReady) OfflineDot else Primary
                                 )
+                                TextButton(
+                                    onClick = {
+                                        if (model.statusLabel == "Installed") {
+                                            onRemoveModel(model.id)
+                                        } else {
+                                            onImportModel(model.id)
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = if (model.statusLabel == "Installed") "Remove" else "Import",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (model.statusLabel == "Installed") ErrorColor else Primary
+                                    )
+                                }
                             }
                             if (idx < localModels.lastIndex) {
                                 HorizontalDivider(color = CardBorder, thickness = 1.dp)
                             }
                         }
                     }
+                }
+
+                if (!modelImportFeedback.isNullOrBlank()) {
+                    Text(
+                        text = modelImportFeedback,
+                        style = MonoSm,
+                        color = OfflineDot
+                    )
                 }
             }
 

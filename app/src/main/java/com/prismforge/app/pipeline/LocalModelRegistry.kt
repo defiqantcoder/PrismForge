@@ -1,8 +1,12 @@
 package com.prismforge.app.pipeline
 
 import android.content.Context
+import android.net.Uri
 import com.prismforge.app.model.LocalModelInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import java.util.Locale
 
 data class ModelSpec(
@@ -89,6 +93,51 @@ object LocalModelRegistry {
     fun resolvePrivateModelFile(context: Context, fileName: String): File? {
         val file = File(File(context.filesDir, ASSETS_MODELS_DIR), fileName)
         return if (file.exists() && file.length() > 0L) file else null
+    }
+
+    /**
+     * Copies a user-selected local `.onnx` or `.tflite` file into app-private `filesDir/models/`
+     * atomically via a temp file so PrismForge never touches the network or leaves partial weights.
+     */
+    suspend fun importModelFromUri(
+        context: Context,
+        sourceUri: Uri,
+        modelId: String
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val spec = supportedModels.firstOrNull { it.id == modelId }
+                ?: error("Unknown model id: $modelId")
+            val dir = File(context.filesDir, ASSETS_MODELS_DIR).apply { mkdirs() }
+            val tempFile = File(dir, "${spec.fileName}.tmp")
+            val destFile = File(dir, spec.fileName)
+
+            val input = context.contentResolver.openInputStream(sourceUri)
+                ?: error("Could not open selected file.")
+
+            input.use { stream ->
+                FileOutputStream(tempFile).use { out ->
+                    stream.copyTo(out)
+                }
+            }
+
+            if (tempFile.length() <= 0L) {
+                tempFile.delete()
+                error("Selected model file is empty.")
+            }
+
+            if (destFile.exists()) destFile.delete()
+            if (!tempFile.renameTo(destFile)) {
+                tempFile.copyTo(destFile, overwrite = true)
+                tempFile.delete()
+            }
+            destFile
+        }
+    }
+
+    fun removePrivateModel(context: Context, modelId: String): Boolean {
+        val spec = supportedModels.firstOrNull { it.id == modelId } ?: return false
+        val file = File(File(context.filesDir, ASSETS_MODELS_DIR), spec.fileName)
+        return file.exists() && file.delete()
     }
 
     fun formatFileSize(bytes: Long): String {

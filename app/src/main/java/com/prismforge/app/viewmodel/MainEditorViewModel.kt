@@ -90,6 +90,7 @@ data class EditorUiState(
 
     // Settings & local models
     val localModels: List<LocalModelInfo> = SampleGallery.defaultLocalModels,
+    val modelImportFeedback: String? = null,
     val gpuAccelerationEnabled: Boolean = true,
     val tiledInferenceEnabled: Boolean = true,
     val previewUnfoldedLayout: Boolean = false
@@ -819,6 +820,36 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
 
     fun togglePreviewUnfoldedLayout(enabled: Boolean) {
         _uiState.update { it.copy(previewUnfoldedLayout = enabled) }
+    }
+
+    fun importLocalModel(modelId: String, sourceUri: Uri) {
+        val context = getApplication<Application>()
+        _uiState.update { it.copy(modelImportFeedback = "Importing local model weights…") }
+        viewModelScope.launch {
+            val result = LocalModelRegistry.importModelFromUri(context, sourceUri, modelId)
+            val refreshed = LocalModelRegistry.inspectModels(context)
+            _uiState.update {
+                it.copy(
+                    localModels = refreshed,
+                    modelImportFeedback = result.fold(
+                        onSuccess = { file -> "Installed ${file.name} (${LocalModelRegistry.formatFileSize(file.length())})" },
+                        onFailure = { err -> err.message ?: "Model import failed." }
+                    )
+                )
+            }
+        }
+    }
+
+    fun removeLocalModel(modelId: String) {
+        val context = getApplication<Application>()
+        val removed = LocalModelRegistry.removePrivateModel(context, modelId)
+        val refreshed = LocalModelRegistry.inspectModels(context)
+        _uiState.update {
+            it.copy(
+                localModels = refreshed,
+                modelImportFeedback = if (removed) "Removed local model file." else null
+            )
+        }
     }
 
     private fun recomputePreviewAndHistogram(original: Bitmap, params: EditParams) {

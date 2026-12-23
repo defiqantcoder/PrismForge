@@ -9,6 +9,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -54,6 +57,18 @@ fun PrismForgeNavHost(
             navController.navigate(Routes.EDITOR) {
                 launchSingleTop = true
             }
+        }
+    }
+
+    // Offline local model weight picker (.onnx / .tflite copied into filesDir/models/)
+    var pendingModelImportId by remember { mutableStateOf<String?>(null) }
+    val modelPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val modelId = pendingModelImportId
+        pendingModelImportId = null
+        if (uri != null && modelId != null) {
+            viewModel.importLocalModel(modelId, uri)
         }
     }
 
@@ -166,6 +181,7 @@ fun PrismForgeNavHost(
                 SettingsScreen(
                     pocketPalState = uiState.pocketPalState,
                     localModels = uiState.localModels,
+                    modelImportFeedback = uiState.modelImportFeedback,
                     gpuAccelerationEnabled = uiState.gpuAccelerationEnabled,
                     tiledInferenceEnabled = uiState.tiledInferenceEnabled,
                     stripExifByDefault = uiState.exportSettings.stripExif,
@@ -173,6 +189,11 @@ fun PrismForgeNavHost(
                     onEndpointChange = viewModel::updatePocketPalEndpoint,
                     onTestConnection = viewModel::pingPocketPal,
                     onPreviewFallbackDialog = viewModel::showFallbackPreviewDialog,
+                    onImportModel = { modelId ->
+                        pendingModelImportId = modelId
+                        modelPickerLauncher.launch(arrayOf("*/*"))
+                    },
+                    onRemoveModel = viewModel::removeLocalModel,
                     onGpuToggle = viewModel::toggleGpuAcceleration,
                     onTiledToggle = viewModel::toggleTiledInference,
                     onStripExifToggle = viewModel::toggleStripExif,
