@@ -1,5 +1,6 @@
 package com.prismforge.app.data
 
+import android.util.Log
 import androidx.compose.runtime.Immutable
 import com.prismforge.app.pipeline.LocalModelRegistry
 import com.prismforge.app.pipeline.ModelManifestEntry
@@ -71,9 +72,12 @@ class HuggingFaceModelClient {
     private val allowlistInterceptor = Interceptor { chain ->
         val req = chain.request()
         val url = req.url
-        if (!url.isHttps || url.host.lowercase() !in ALLOWED_HOSTS) {
+        val host = url.host.lowercase()
+        if (!url.isHttps || !isAllowedHost(host)) {
+            Log.d(LOG_TAG, "Blocked redirect/request host=$host https=${url.isHttps}")
             throw SecurityException("Blocked non-allowlisted host: ${url.host}")
         }
+        Log.d(LOG_TAG, "Request host=$host path=${url.encodedPath}")
         chain.proceed(req)
     }
 
@@ -211,6 +215,7 @@ class HuggingFaceModelClient {
         modelsDir.mkdirs()
         val tempFile = File(modelsDir, "${spec.fileName}.tmp")
         val destFile = File(modelsDir, spec.fileName)
+        Log.d(LOG_TAG, "Starting download modelId=$modelId url=$trimmedUrl")
 
         val requestBuilder = Request.Builder()
             .url(trimmedUrl)
@@ -221,6 +226,8 @@ class HuggingFaceModelClient {
 
         try {
             client.newCall(requestBuilder.build()).execute().use { response ->
+                val contentLength = response.header("Content-Length") ?: "-1"
+                Log.d(LOG_TAG, "HTTP ${response.code} modelId=$modelId contentLength=$contentLength finalHost=${response.request.url.host}")
                 if (!response.isSuccessful) {
                     val msg = when (response.code) {
                         401, 403 -> "Access denied (HTTP ${response.code}). Check your HF token & repo license."
@@ -287,6 +294,7 @@ class HuggingFaceModelClient {
                     tempFile.delete()
                 }
                 val shaPrefix = digest.digest().take(4).joinToString("") { "%02x".format(it) }
+                Log.d(LOG_TAG, "Download success modelId=$modelId file=${destFile.name} bytes=$bytesReadTotal sha=$shaPrefix")
                 LocalModelRegistry.saveManifestEntry(
                     modelsDir,
                     ModelManifestEntry(
@@ -302,12 +310,15 @@ class HuggingFaceModelClient {
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             tempFile.delete()
+            Log.d(LOG_TAG, "Download cancelled modelId=$modelId")
             throw e
         } catch (e: SecurityException) {
             tempFile.delete()
+            Log.d(LOG_TAG, "Download blocked modelId=$modelId error=${e.message}")
             HfDownloadResult.Failure(e.message ?: "Blocked non-allowlisted redirect host.")
         } catch (e: Exception) {
             tempFile.delete()
+            Log.d(LOG_TAG, "Download failed modelId=$modelId error=${e.javaClass.simpleName}: ${e.message}")
             HfDownloadResult.Failure(e.message ?: "Model download failed.")
         }
     }
@@ -371,17 +382,20 @@ class HuggingFaceModelClient {
     }
 
     companion object {
+        private const val LOG_TAG = "PrismForgeHF"
         private const val WHOAMI_ENDPOINT = "https://huggingface.co/api/whoami-v2"
         private const val API_MODELS_BASE = "https://huggingface.co/api/models"
         private const val DEFAULT_BUFFER_BYTES = 32 * 1024
 
-        val ALLOWED_HOSTS: Set<String> = setOf(
-            "huggingface.co",
-            "cdn-lfs.huggingface.co",
-            "cdn-lfs-us-1.huggingface.co",
-            "hf.co",
-            "cas-bridge.xethub.hf.co"
-        )
+        fun isAllowedHost(rawHost: String): Boolean {
+            val host = rawHost.trim().lowercase().trimEnd('.')
+            if (host.isEmpty()) return false
+            return host == "huggingface.co" ||
+                host == "hf.co" ||
+                host.endsWith(".huggingface.co") ||
+                host.endsWith(".hf.co") ||
+                host.endsWith(".amazonaws.com")
+        }
 
         fun isValidRepoId(repoId: String): Boolean {
             val parts = repoId.split('/')
@@ -412,7 +426,7 @@ class HuggingFaceModelClient {
             val scheme = uri.scheme?.lowercase() ?: return false
             if (scheme != "https") return false
             val host = uri.host?.lowercase() ?: return false
-            return host in ALLOWED_HOSTS
+            return isAllowedHost(host)
         }
     }
 }

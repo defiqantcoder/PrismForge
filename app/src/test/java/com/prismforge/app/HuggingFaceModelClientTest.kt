@@ -10,12 +10,14 @@ import org.junit.Test
 class HuggingFaceModelClientTest {
 
     @Test
-    fun `allowlist accepts HTTPS huggingface and known CDN hosts`() {
+    fun `allowlist accepts HTTPS huggingface, hf, and amazonaws S3 presigned hosts`() {
         assertTrue(HuggingFaceModelClient.isAllowedDownloadUrl("https://huggingface.co/org/repo/resolve/main/model.onnx"))
         assertTrue(HuggingFaceModelClient.isAllowedDownloadUrl("https://cdn-lfs.huggingface.co/repos/abc/file.onnx"))
         assertTrue(HuggingFaceModelClient.isAllowedDownloadUrl("https://cdn-lfs-us-1.huggingface.co/repos/abc/file.tflite"))
         assertTrue(HuggingFaceModelClient.isAllowedDownloadUrl("https://hf.co/org/repo/resolve/main/model.tflite"))
         assertTrue(HuggingFaceModelClient.isAllowedDownloadUrl("https://cas-bridge.xethub.hf.co/xet/abc"))
+        assertTrue(HuggingFaceModelClient.isAllowedDownloadUrl("https://transfer.xethub.hf.co/xet/xyz"))
+        assertTrue(HuggingFaceModelClient.isAllowedDownloadUrl("https://hf-lfs-prod.s3.us-east-1.amazonaws.com/bucket/model.onnx"))
     }
 
     @Test

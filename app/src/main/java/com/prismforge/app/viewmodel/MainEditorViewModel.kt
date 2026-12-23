@@ -1344,7 +1344,11 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 activeDownloadModelId = modelId,
                 hfDownloadProgress = 0f,
                 hfDownloadBytesLabel = "Connecting…",
-                modelImportFeedback = null
+                modelImportFeedback = null,
+                hfBrowserState = it.hfBrowserState.copy(
+                    downloadError = null,
+                    downloadSuccessMessage = null
+                )
             )
         }
 
@@ -1376,6 +1380,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                     onnxSessionCache.invalidateByPath(result.file.absolutePath)
                     if (modelId == "zero_dce") zeroDceRunner.invalidate()
                     val refreshed = LocalModelRegistry.inspectModels(context)
+                    val successMsg = "Installed ${result.file.name} (${LocalModelRegistry.formatFileSize(result.bytesWritten)} • SHA: ${result.sha256Prefix})"
                     _uiState.update {
                         it.copy(
                             localModels = refreshed,
@@ -1383,7 +1388,11 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                             hfDownloadProgress = 0f,
                             hfDownloadBytesLabel = "",
                             activeEngineStatus = computeBaselineEngineStatus(it.gpuAccelerationEnabled),
-                            modelImportFeedback = "Downloaded ${result.file.name} (${LocalModelRegistry.formatFileSize(result.bytesWritten)} • SHA: ${result.sha256Prefix})"
+                            modelImportFeedback = successMsg,
+                            hfBrowserState = it.hfBrowserState.copy(
+                                downloadError = null,
+                                downloadSuccessMessage = successMsg
+                            )
                         )
                     }
                 }
@@ -1394,7 +1403,11 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                             activeDownloadModelId = null,
                             hfDownloadProgress = 0f,
                             hfDownloadBytesLabel = "",
-                            modelImportFeedback = result.message
+                            modelImportFeedback = result.message,
+                            hfBrowserState = it.hfBrowserState.copy(
+                                downloadError = result.message,
+                                downloadSuccessMessage = null
+                            )
                         )
                     }
                 }

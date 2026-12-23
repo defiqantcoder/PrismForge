@@ -81,7 +81,9 @@ data class HfBrowserState(
     val expandedRepoId: String? = null,
     val isLoadingFiles: Boolean = false,
     val filesByRepo: Map<String, List<HfModelFile>> = emptyMap(),
-    val filesError: String? = null
+    val filesError: String? = null,
+    val downloadError: String? = null,
+    val downloadSuccessMessage: String? = null
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -249,6 +251,38 @@ fun HfModelBrowserSheet(
                             }
                         }
                     }
+                }
+            }
+
+            if (!state.downloadError.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = CardSurface,
+                    border = BorderStroke(1.5.dp, ErrorColor)
+                ) {
+                    Text(
+                        text = state.downloadError,
+                        style = MonoSm,
+                        color = ErrorColor,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
+            }
+
+            if (!state.downloadSuccessMessage.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = CardSurface,
+                    border = BorderStroke(1.5.dp, com.prismforge.app.ui.theme.OfflineDot)
+                ) {
+                    Text(
+                        text = state.downloadSuccessMessage,
+                        style = MonoSm,
+                        color = com.prismforge.app.ui.theme.OfflineDot,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
                 }
             }
 
