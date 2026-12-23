@@ -3,7 +3,7 @@
 -keepattributes SourceFile,LineNumberTable
 -keepattributes Signature,*Annotation*,EnclosingMethod
 
-# OkHttp (strictly loopback PocketPal AI bridge)
+# OkHttp (strictly opt-in HTTPS Hugging Face model downloads)
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -dontwarn org.conscrypt.**
@@ -11,7 +11,7 @@
 -dontwarn org.openjsse.**
 -keepclassmembers,allowobfuscation class okhttp3.internal.** { *; }
 
-# org.json (used for PocketPal JSON parsing and local HistoryStore)
+# org.json (used for EditParamsJsonParser and local HistoryStore)
 -keep class org.json.** { *; }
 
 # ONNX Runtime Mobile (NAFNet / Real-ESRGAN native JNI bindings)
@@ -27,6 +27,12 @@
     native <methods>;
 }
 -dontwarn org.tensorflow.lite.gpu.**
+
+# LiteRT-LM embedded on-device LLM engine
+-keep class com.google.ai.edge.litertlm.** { *; }
+-keepclassmembers class com.google.ai.edge.litertlm.** {
+    native <methods>;
+}
 
 # AndroidX ExifInterface & DataStore Preferences
 -keep class androidx.exifinterface.** { *; }

@@ -44,7 +44,7 @@ import com.prismforge.app.model.AdjustSubTab
 import com.prismforge.app.model.EditParams
 import com.prismforge.app.model.EditSnapshot
 import com.prismforge.app.model.EditorTab
-import com.prismforge.app.model.PocketPalConnectionStatus
+import com.prismforge.app.model.EmbeddedLlmStatus
 import com.prismforge.app.ui.components.BeforeAfterCanvas
 import com.prismforge.app.ui.components.ConnectedStatusPill
 import com.prismforge.app.ui.components.PrismPrimaryButton
@@ -134,10 +134,15 @@ fun FoldableEditorScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                val isConnected = uiState.pocketPalState.status == PocketPalConnectionStatus.CONNECTED
+                val isReady = uiState.llmState.status == EmbeddedLlmStatus.READY
                 ConnectedStatusPill(
-                    label = if (isConnected) "PocketPal • Connected" else "PocketPal Local LLM • Offline",
-                    isConnected = isConnected
+                    label = when (uiState.llmState.status) {
+                        EmbeddedLlmStatus.READY -> "Built-In LLM • ${uiState.llmState.backendLabel}"
+                        EmbeddedLlmStatus.LOADING -> "Built-In LLM • Loading"
+                        EmbeddedLlmStatus.ERROR -> "Heuristics Fallback"
+                        EmbeddedLlmStatus.NOT_INSTALLED -> "Built-In AI • Heuristics"
+                    },
+                    isConnected = isReady
                 )
                 Surface(
                     onClick = onCompareToggle,
@@ -331,15 +336,35 @@ fun FoldableEditorScreen(
                                     params = uiState.editParams,
                                     toggles = uiState.autoEnhanceToggles,
                                     onStrengthChange = { v ->
-                                        val ratio = v / 68f
+                                        val ratio = v / 55f
                                         onParamChange { current ->
-                                            current.copy(
-                                                enhancementStrength = v,
-                                                exposure = (0.35f * ratio).coerceIn(0f, 1.2f),
-                                                shadows = (28f * ratio).roundToInt().coerceIn(0, 80),
-                                                contrast = (8f * ratio).roundToInt().coerceIn(0, 40),
-                                                clarity = (12f * ratio).roundToInt().coerceIn(0, 50)
-                                            )
+                                            if (v == 0) {
+                                                current.copy(
+                                                    enhancementStrength = 0,
+                                                    exposure = 0f,
+                                                    highlights = 0,
+                                                    shadows = 0,
+                                                    contrast = 0,
+                                                    clarity = 0,
+                                                    warmth = 0,
+                                                    dehaze = 0,
+                                                    denoise = 0,
+                                                    vibrance = 0
+                                                )
+                                            } else {
+                                                current.copy(
+                                                    enhancementStrength = v,
+                                                    exposure = (EditParams.AutoEnhancePreset.exposure * ratio).coerceIn(0f, 1.0f),
+                                                    highlights = (EditParams.AutoEnhancePreset.highlights * ratio).roundToInt().coerceIn(-60, 0),
+                                                    shadows = (EditParams.AutoEnhancePreset.shadows * ratio).roundToInt().coerceIn(0, 60),
+                                                    contrast = (EditParams.AutoEnhancePreset.contrast * ratio).roundToInt().coerceIn(0, 45),
+                                                    clarity = (EditParams.AutoEnhancePreset.clarity * ratio).roundToInt().coerceIn(0, 45),
+                                                    warmth = (EditParams.AutoEnhancePreset.warmth * ratio).roundToInt().coerceIn(0, 30),
+                                                    dehaze = (EditParams.AutoEnhancePreset.dehaze * ratio).roundToInt().coerceIn(0, 50),
+                                                    denoise = (EditParams.AutoEnhancePreset.denoise * ratio).roundToInt().coerceIn(0, 40),
+                                                    vibrance = (EditParams.AutoEnhancePreset.vibrance * ratio).roundToInt().coerceIn(0, 40)
+                                                )
+                                            }
                                         }
                                     },
                                     onCommitStep = onCommitStep,
@@ -412,14 +437,14 @@ fun FoldableEditorScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Local LLM • ${uiState.pocketPalState.lastLatencyLabel}",
+                                    text = "${uiState.llmState.backendLabel} • ${uiState.llmState.lastLatencyLabel}",
                                     style = MonoXs,
                                     color = OnSurfaceVariant
                                 )
                                 PrismPrimaryButton(
                                     text = "Apply",
                                     onClick = { onApplyPrompt(uiState.promptDraft) },
-                                    enabled = uiState.promptDraft.isNotBlank() && !uiState.pocketPalState.isGenerating,
+                                    enabled = uiState.promptDraft.isNotBlank() && !uiState.llmState.isGenerating,
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                                 )
                             }

@@ -56,7 +56,6 @@ import com.prismforge.app.model.AutoEnhanceToggles
 import com.prismforge.app.model.EditParams
 import com.prismforge.app.model.EditSnapshot
 import com.prismforge.app.model.EditorTab
-import com.prismforge.app.model.PocketPalConnectionStatus
 import com.prismforge.app.ui.components.BeforeAfterCanvas
 import com.prismforge.app.ui.components.ObsidianToggle
 import com.prismforge.app.ui.components.PrecisionSlider
@@ -301,15 +300,35 @@ fun EditorScreen(
                         params = uiState.editParams,
                         toggles = uiState.autoEnhanceToggles,
                         onStrengthChange = { v ->
-                            val ratio = v / 68f
+                            val ratio = v / 55f
                             onParamChange { current ->
-                                current.copy(
-                                    enhancementStrength = v,
-                                    exposure = (0.35f * ratio).coerceIn(0f, 1.2f),
-                                    shadows = (28f * ratio).roundToInt().coerceIn(0, 80),
-                                    contrast = (8f * ratio).roundToInt().coerceIn(0, 40),
-                                    clarity = (12f * ratio).roundToInt().coerceIn(0, 50)
-                                )
+                                if (v == 0) {
+                                    current.copy(
+                                        enhancementStrength = 0,
+                                        exposure = 0f,
+                                        highlights = 0,
+                                        shadows = 0,
+                                        contrast = 0,
+                                        clarity = 0,
+                                        warmth = 0,
+                                        dehaze = 0,
+                                        denoise = 0,
+                                        vibrance = 0
+                                    )
+                                } else {
+                                    current.copy(
+                                        enhancementStrength = v,
+                                        exposure = (EditParams.AutoEnhancePreset.exposure * ratio).coerceIn(0f, 1.0f),
+                                        highlights = (EditParams.AutoEnhancePreset.highlights * ratio).roundToInt().coerceIn(-60, 0),
+                                        shadows = (EditParams.AutoEnhancePreset.shadows * ratio).roundToInt().coerceIn(0, 60),
+                                        contrast = (EditParams.AutoEnhancePreset.contrast * ratio).roundToInt().coerceIn(0, 45),
+                                        clarity = (EditParams.AutoEnhancePreset.clarity * ratio).roundToInt().coerceIn(0, 45),
+                                        warmth = (EditParams.AutoEnhancePreset.warmth * ratio).roundToInt().coerceIn(0, 30),
+                                        dehaze = (EditParams.AutoEnhancePreset.dehaze * ratio).roundToInt().coerceIn(0, 50),
+                                        denoise = (EditParams.AutoEnhancePreset.denoise * ratio).roundToInt().coerceIn(0, 40),
+                                        vibrance = (EditParams.AutoEnhancePreset.vibrance * ratio).roundToInt().coerceIn(0, 40)
+                                    )
+                                }
                             }
                         },
                         onCommitStep = onCommitStep,

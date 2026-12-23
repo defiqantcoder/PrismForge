@@ -3,17 +3,13 @@
 
     <!--
         Privacy-first permission posture:
-        - INTERNET is strictly restricted by network_security_config.xml to loopback
-          (127.0.0.1 / localhost) for optional local PocketPal AI requests only.
+        - network_security_config.xml blocks ALL cleartext HTTP globally.
+        - External HTTPS is used strictly on explicit user tap in Settings for opt-in
+          Hugging Face model downloads. Photo editing & embedded LLM run 100% offline.
         - Android Photo Picker (PickVisualMedia) requires no broad storage permissions.
         - No cloud APIs, no analytics, no telemetry, no advertising ID.
     -->
     <uses-permission android:name="android.permission.INTERNET" />
-
-    <!-- Optional query to launch PocketPal AI directly when offline fallback is shown. -->
-    <queries>
-        <package android:name="com.pocketpalai" />
-    </queries>
 
     <application
         android:allowBackup="false"
@@ -24,6 +20,13 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"
         android:theme="@style/Theme.PrismForge">
+
+        <uses-native-library
+            android:name="libOpenCL.so"
+            android:required="false" />
+        <uses-native-library
+            android:name="libvndksupport.so"
+            android:required="false" />
 
         <activity
             android:name=".MainActivity"

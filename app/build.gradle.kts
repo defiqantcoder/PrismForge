@@ -71,7 +71,7 @@ android {
     }
 
     androidResources {
-        noCompress += listOf("onnx", "tflite")
+        noCompress += listOf("onnx", "tflite", "litertlm")
     }
 
     packaging {
@@ -109,7 +109,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.coil.compose)
 
-    // Strictly scoped to optional loopback requests (http://127.0.0.1:8080/v1) for PocketPal AI.
+    // Strictly scoped to opt-in HTTPS Hugging Face model downloads from Settings.
     implementation(libs.okhttp)
 
     // On-device native inference runtimes (Phase 4 — 100% offline execution).
@@ -117,6 +117,7 @@ dependencies {
     implementation(libs.onnxruntime.android)                 // ONNX Runtime Mobile (NAFNet / Real-ESRGAN)
     implementation(libs.google.litert)                       // LiteRT runtime (Zero-DCE)
     implementation(libs.google.litert.gpu)                   // LiteRT optional GPU delegate
+    implementation(libs.google.litertlm)                     // LiteRT-LM embedded on-device LLM
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

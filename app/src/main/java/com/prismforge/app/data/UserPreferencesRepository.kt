@@ -17,7 +17,6 @@ private val Context.prismForgeDataStore: DataStore<Preferences> by preferencesDa
 )
 
 data class UserPreferences(
-    val pocketPalEndpointUrl: String = DEFAULT_ENDPOINT,
     val gpuAccelerationEnabled: Boolean = true,
     val tiledInferenceEnabled: Boolean = true,
     val stripExifByDefault: Boolean = true,
@@ -27,7 +26,6 @@ data class UserPreferences(
     val previewUnfoldedLayout: Boolean = false
 ) {
     companion object {
-        const val DEFAULT_ENDPOINT = "http://127.0.0.1:8080/v1"
         const val DEFAULT_EXPORT_QUALITY = 95
     }
 }
@@ -41,7 +39,6 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
 
     val preferencesFlow: Flow<UserPreferences> = dataStore.data.map { prefs ->
         UserPreferences(
-            pocketPalEndpointUrl = prefs[KEY_ENDPOINT] ?: UserPreferences.DEFAULT_ENDPOINT,
             gpuAccelerationEnabled = prefs[KEY_GPU] ?: true,
             tiledInferenceEnabled = prefs[KEY_TILED] ?: true,
             stripExifByDefault = prefs[KEY_STRIP_EXIF] ?: true,
@@ -50,10 +47,6 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
             lastExportQuality = (prefs[KEY_EXPORT_QUALITY] ?: UserPreferences.DEFAULT_EXPORT_QUALITY).coerceIn(50, 100),
             previewUnfoldedLayout = prefs[KEY_PREVIEW_UNFOLDED] ?: false
         )
-    }
-
-    suspend fun setPocketPalEndpointUrl(url: String) {
-        dataStore.edit { it[KEY_ENDPOINT] = url }
     }
 
     suspend fun setGpuAccelerationEnabled(enabled: Boolean) {
@@ -85,7 +78,6 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
     }
 
     companion object {
-        val KEY_ENDPOINT = stringPreferencesKey("pocketpal_endpoint_url")
         val KEY_GPU = booleanPreferencesKey("gpu_acceleration_enabled")
         val KEY_TILED = booleanPreferencesKey("tiled_inference_enabled")
         val KEY_STRIP_EXIF = booleanPreferencesKey("strip_exif_by_default")

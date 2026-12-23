@@ -16,8 +16,6 @@ import com.prismforge.app.data.HistoryStore
 import com.prismforge.app.data.HuggingFaceModelClient
 import com.prismforge.app.data.PersistedPhotoRecord
 import com.prismforge.app.ui.screens.HfBrowserState
-import com.prismforge.app.data.PocketPalClient
-import com.prismforge.app.data.PocketPalResult
 import com.prismforge.app.data.SampleGallery
 import com.prismforge.app.data.UserPreferencesRepository
 import com.prismforge.app.model.ActiveEngineStatus
@@ -26,19 +24,21 @@ import com.prismforge.app.model.AutoEnhanceToggles
 import com.prismforge.app.model.EditParams
 import com.prismforge.app.model.EditSnapshot
 import com.prismforge.app.model.EditorTab
+import com.prismforge.app.model.EmbeddedLlmState
+import com.prismforge.app.model.EmbeddedLlmStatus
 import com.prismforge.app.model.ExportFormat
 import com.prismforge.app.model.ExportSettings
 import com.prismforge.app.model.GalleryPhoto
 import com.prismforge.app.model.HistogramData
 import com.prismforge.app.model.LocalModelInfo
 import com.prismforge.app.model.PhotoMetadata
-import com.prismforge.app.model.PocketPalConnectionStatus
-import com.prismforge.app.model.PocketPalState
 import com.prismforge.app.model.ProcessingState
 import com.prismforge.app.model.UpscaleEngine
 import com.prismforge.app.pipeline.CielabClaheEnhancer
 import com.prismforge.app.pipeline.ColorEnhancer
 import com.prismforge.app.pipeline.ColorMatrixEnhancer
+import com.prismforge.app.pipeline.EmbeddedLlmEngine
+import com.prismforge.app.pipeline.EmbeddedLlmResult
 import com.prismforge.app.pipeline.EnhanceTelemetry
 import com.prismforge.app.pipeline.ExportManager
 import com.prismforge.app.pipeline.ImagePreviewPipeline
@@ -57,6 +57,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -91,11 +93,10 @@ data class EditorUiState(
     val selectedUpscaleEngine: UpscaleEngine = UpscaleEngine.REAL_ESRGAN_2X,
     val processingState: ProcessingState = ProcessingState(),
 
-    // PocketPal Local LLM
-    val pocketPalState: PocketPalState = PocketPalState(),
+    // Embedded On-Device LLM (LiteRT-LM + instant heuristics fallback)
+    val llmState: EmbeddedLlmState = EmbeddedLlmState(),
     val promptDraft: String = "",
     val promptStatusMessage: String? = null,
-    val showOfflineFallbackDialog: Boolean = false,
 
     // Sheets / dialogs
     val showAiPromptSheet: Boolean = false,
@@ -132,7 +133,10 @@ data class EditorUiState(
 
 class MainEditorViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val pocketPalClient = PocketPalClient()
+    private val embeddedLlmEngine = EmbeddedLlmEngine(
+        context = application,
+        useGpuProvider = { _uiState.value.gpuAccelerationEnabled }
+    )
     private val hfTokenStore = HfTokenStore(application)
     private val hfModelClient = HuggingFaceModelClient()
     private val historyStore = HistoryStore(java.io.File(application.filesDir, HistoryStore.DIR_NAME))
@@ -162,13 +166,18 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
     private val redoStack = ArrayDeque<EditParams>()
 
     private var previewJob: Job? = null
+    private var settledPreviewJob: Job? = null
+    private val previewMutex = Mutex()
+    @Volatile
+    private var lastCielabDurationMs: Long = 0L
     private var tileProcessingJob: Job? = null
 
     private val _uiState = MutableStateFlow(EditorUiState())
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
 
     init {
-        val models = LocalModelRegistry.inspectModels(application)
+        val models = decorateModelsWithActiveState(LocalModelRegistry.inspectModels(application))
+        val llmProbe = embeddedLlmEngine.probeStatus()
         val hasSavedHfToken = hfTokenStore.hasToken()
         val lastCrash = CrashLogStore.readLastError(application)
         val maskedHfToken = if (hasSavedHfToken) {
@@ -187,6 +196,13 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update {
             it.copy(
                 localModels = models,
+                llmState = EmbeddedLlmState(
+                    status = if (llmProbe.modelInstalled) EmbeddedLlmStatus.READY else EmbeddedLlmStatus.NOT_INSTALLED,
+                    activeModelName = llmProbe.modelName,
+                    backendLabel = llmProbe.backendLabel,
+                    modelInstalled = llmProbe.modelInstalled,
+                    lastError = llmProbe.lastError
+                ),
                 recentPhotos = combinedRecent,
                 hfTokenSet = hasSavedHfToken,
                 hfTokenMasked = maskedHfToken,
@@ -204,9 +220,6 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                         gpuAccelerationEnabled = prefs.gpuAccelerationEnabled,
                         tiledInferenceEnabled = prefs.tiledInferenceEnabled,
                         previewUnfoldedLayout = prefs.previewUnfoldedLayout,
-                        pocketPalState = state.pocketPalState.copy(
-                            endpointUrl = prefs.pocketPalEndpointUrl
-                        ),
                         exportSettings = state.exportSettings.copy(
                             format = prefs.lastExportFormat,
                             quality = prefs.lastExportQuality,
@@ -454,10 +467,12 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 canRedo = redoStack.isNotEmpty()
             )
         }
-        _uiState.value.originalPreview?.let { recomputePreviewAndHistogram(it, next) }
+        _uiState.value.originalPreview?.let {
+            recomputePreviewAndHistogram(it, next, isInteractive = !recordSnapshot)
+        }
     }
 
-    /** Called when user releases a slider drag to commit one clean undo step. */
+    /** Called when user releases a slider drag to commit one clean undo step and settle full preview. */
     fun commitEditStep(label: String, previousParams: EditParams) {
         val current = _uiState.value.editParams
         if (current == previousParams) return
@@ -473,6 +488,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 canRedo = redoStack.isNotEmpty()
             )
         }
+        _uiState.value.originalPreview?.let { recomputePreviewAndHistogram(it, current, isInteractive = false) }
     }
 
     fun applyAutoEnhancePreset() {
@@ -670,14 +686,6 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(showExportSheet = visible, exportFeedbackMessage = null) }
     }
 
-    fun dismissFallbackDialog() {
-        _uiState.update { it.copy(showOfflineFallbackDialog = false) }
-    }
-
-    fun showFallbackPreviewDialog() {
-        _uiState.update { it.copy(showOfflineFallbackDialog = true) }
-    }
-
     // --- Upscale & Tiled Processing Simulation ---
 
     fun selectUpscaleEngine(engine: UpscaleEngine) {
@@ -832,48 +840,10 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(processingState = ProcessingState(isRunning = false)) }
     }
 
-    // --- PocketPal AI Local LLM Bridge ---
+    // --- Embedded On-Device LLM (LiteRT-LM + instant heuristics fallback) ---
 
     fun updatePromptDraft(prompt: String) {
         _uiState.update { it.copy(promptDraft = prompt) }
-    }
-
-    fun updatePocketPalEndpoint(url: String) {
-        _uiState.update {
-            it.copy(
-                pocketPalState = it.pocketPalState.copy(endpointUrl = url, lastError = null)
-            )
-        }
-        viewModelScope.launch { preferencesRepository.setPocketPalEndpointUrl(url) }
-    }
-
-    fun pingPocketPal() {
-        val url = _uiState.value.pocketPalState.endpointUrl
-        _uiState.update {
-            it.copy(
-                pocketPalState = it.pocketPalState.copy(
-                    status = PocketPalConnectionStatus.CHECKING,
-                    lastError = null
-                )
-            )
-        }
-        viewModelScope.launch {
-            val result = pocketPalClient.ping(url)
-            _uiState.update { state ->
-                state.copy(
-                    pocketPalState = state.pocketPalState.copy(
-                        status = if (result.isConnected) {
-                            PocketPalConnectionStatus.CONNECTED
-                        } else {
-                            PocketPalConnectionStatus.OFFLINE
-                        },
-                        activeModelName = result.modelName ?: state.pocketPalState.activeModelName,
-                        lastLatencyLabel = "${result.latencyMs}ms",
-                        lastError = result.error
-                    )
-                )
-            }
-        }
     }
 
     fun submitAiPrompt(overridePrompt: String? = null) {
@@ -881,38 +851,55 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         if (prompt.isEmpty()) return
 
         val state = _uiState.value
+        val hasLlm = embeddedLlmEngine.hasInstalledModel()
         _uiState.update {
             it.copy(
                 promptDraft = prompt,
-                promptStatusMessage = "Analyzing tone curves via local LLM…",
-                pocketPalState = it.pocketPalState.copy(isGenerating = true, lastError = null)
+                promptStatusMessage = if (hasLlm) {
+                    "Thinking locally via LiteRT-LM…"
+                } else {
+                    "Applying instant heuristics…"
+                },
+                llmState = it.llmState.copy(
+                    status = if (hasLlm) EmbeddedLlmStatus.LOADING else EmbeddedLlmStatus.NOT_INSTALLED,
+                    isGenerating = true,
+                    lastError = null
+                )
             )
         }
 
         viewModelScope.launch {
             when (
-                val result = pocketPalClient.requestAdjustments(
-                    baseUrl = state.pocketPalState.endpointUrl,
+                val result = embeddedLlmEngine.generateAdjustments(
                     prompt = prompt,
-                    currentParams = state.editParams,
-                    modelName = state.pocketPalState.activeModelName
+                    currentParams = state.editParams
                 )
             ) {
-                is PocketPalResult.Success -> {
+                is EmbeddedLlmResult.Success -> {
                     val latencyLabel = String.format(Locale.US, "%.1fs", result.latencyMs / 1000f)
+                    val titlePrefix = if (result.usedHeuristics) "Prompt" else "AI Prompt"
+                    val statusNote = if (result.usedHeuristics) {
+                        "Applied via instant heuristics • $latencyLabel"
+                    } else {
+                        "Applied via LiteRT-LM (${result.backendLabel}) • $latencyLabel"
+                    }
                     pushUndo(state.editParams)
                     addSnapshot(
-                        title = "AI Prompt: ${prompt.take(28)}",
+                        title = "$titlePrefix: ${prompt.take(28)}",
                         subtitle = "${result.params.summaryLine()} • $latencyLabel",
                         params = result.params
                     )
+                    val probe = embeddedLlmEngine.probeStatus()
                     _uiState.update {
                         it.copy(
                             editParams = result.params,
-                            promptStatusMessage = "Applied via local LLM • $latencyLabel",
+                            promptStatusMessage = statusNote,
                             showAiPromptSheet = false,
-                            pocketPalState = it.pocketPalState.copy(
-                                status = PocketPalConnectionStatus.CONNECTED,
+                            llmState = it.llmState.copy(
+                                status = if (probe.modelInstalled) EmbeddedLlmStatus.READY else EmbeddedLlmStatus.NOT_INSTALLED,
+                                activeModelName = probe.modelName,
+                                backendLabel = result.backendLabel,
+                                modelInstalled = probe.modelInstalled,
                                 isGenerating = false,
                                 lastLatencyLabel = latencyLabel,
                                 lastError = null
@@ -924,19 +911,31 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                     _uiState.value.originalPreview?.let { recomputePreviewAndHistogram(it, result.params) }
                 }
 
-                is PocketPalResult.Failure -> {
+                is EmbeddedLlmResult.Fallback -> {
+                    val latencyLabel = String.format(Locale.US, "%.1fs", result.latencyMs / 1000f)
+                    pushUndo(state.editParams)
+                    addSnapshot(
+                        title = "Prompt: ${prompt.take(28)}",
+                        subtitle = "${result.params.summaryLine()} • heuristics fallback",
+                        params = result.params
+                    )
                     _uiState.update {
                         it.copy(
-                            promptStatusMessage = result.message,
+                            editParams = result.params,
+                            promptStatusMessage = "Heuristics fallback used ($latencyLabel)",
                             showAiPromptSheet = false,
-                            showOfflineFallbackDialog = true,
-                            pocketPalState = it.pocketPalState.copy(
-                                status = PocketPalConnectionStatus.OFFLINE,
+                            llmState = it.llmState.copy(
+                                status = EmbeddedLlmStatus.ERROR,
+                                backendLabel = "Heuristics",
                                 isGenerating = false,
-                                lastError = result.message
-                            )
+                                lastLatencyLabel = latencyLabel,
+                                lastError = result.reason
+                            ),
+                            canUndo = undoStack.isNotEmpty(),
+                            canRedo = redoStack.isNotEmpty()
                         )
                     }
+                    _uiState.value.originalPreview?.let { recomputePreviewAndHistogram(it, result.params) }
                 }
             }
         }
@@ -1072,11 +1071,20 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
             result.onSuccess { file ->
                 onnxSessionCache.invalidateByPath(file.absolutePath)
                 if (modelId == "zero_dce") zeroDceRunner.invalidate()
+                if (modelId == EmbeddedLlmEngine.MODEL_SLOT_ID) embeddedLlmEngine.invalidateAsync()
             }
-            val refreshed = LocalModelRegistry.inspectModels(context)
+            val refreshed = decorateModelsWithActiveState(LocalModelRegistry.inspectModels(context))
+            val llmProbe = embeddedLlmEngine.probeStatus()
             _uiState.update {
                 it.copy(
                     localModels = refreshed,
+                    llmState = it.llmState.copy(
+                        status = if (llmProbe.modelInstalled) EmbeddedLlmStatus.READY else EmbeddedLlmStatus.NOT_INSTALLED,
+                        activeModelName = llmProbe.modelName,
+                        backendLabel = llmProbe.backendLabel,
+                        modelInstalled = llmProbe.modelInstalled,
+                        lastError = llmProbe.lastError
+                    ),
                     modelImportFeedback = result.fold(
                         onSuccess = { file -> "Installed ${file.name} (${LocalModelRegistry.formatFileSize(file.length())})" },
                         onFailure = { err -> err.message ?: "Model import failed." }
@@ -1093,12 +1101,21 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
             val file = java.io.File(java.io.File(context.filesDir, LocalModelRegistry.ASSETS_MODELS_DIR), it.fileName)
             onnxSessionCache.invalidateByPath(file.absolutePath)
             if (modelId == "zero_dce") zeroDceRunner.invalidate()
+            if (modelId == EmbeddedLlmEngine.MODEL_SLOT_ID) embeddedLlmEngine.invalidateAsync()
         }
         val removed = LocalModelRegistry.removePrivateModel(context, modelId)
-        val refreshed = LocalModelRegistry.inspectModels(context)
+        val refreshed = decorateModelsWithActiveState(LocalModelRegistry.inspectModels(context))
+        val llmProbe = embeddedLlmEngine.probeStatus()
         _uiState.update {
             it.copy(
                 localModels = refreshed,
+                llmState = it.llmState.copy(
+                    status = if (llmProbe.modelInstalled) EmbeddedLlmStatus.READY else EmbeddedLlmStatus.NOT_INSTALLED,
+                    activeModelName = llmProbe.modelName,
+                    backendLabel = llmProbe.backendLabel,
+                    modelInstalled = llmProbe.modelInstalled,
+                    lastError = llmProbe.lastError
+                ),
                 modelImportFeedback = if (removed) "Removed local model file." else null
             )
         }
@@ -1351,10 +1368,20 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update { it.copy(modelImportFeedback = "Invalid Hugging Face file path.") }
             return
         }
-        downloadLocalModel(modelId = targetModelId, url = url, repoId = repoId)
+        downloadLocalModel(
+            modelId = targetModelId,
+            url = url,
+            repoId = repoId,
+            repoFileKey = "$repoId/$fileName"
+        )
     }
 
-    fun downloadLocalModel(modelId: String, url: String, repoId: String = "") {
+    fun downloadLocalModel(
+        modelId: String,
+        url: String,
+        repoId: String = "",
+        repoFileKey: String? = null
+    ) {
         val context = getApplication<Application>()
         val modelsDir = java.io.File(context.filesDir, LocalModelRegistry.ASSETS_MODELS_DIR)
         val token = hfTokenStore.readToken()
@@ -1368,7 +1395,8 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 modelImportFeedback = null,
                 hfBrowserState = it.hfBrowserState.copy(
                     downloadError = null,
-                    downloadSuccessMessage = null
+                    downloadSuccessMessage = null,
+                    activeDownloadRepoFileKey = repoFileKey
                 )
             )
         }
@@ -1400,11 +1428,20 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 is HfDownloadResult.Success -> {
                     onnxSessionCache.invalidateByPath(result.file.absolutePath)
                     if (modelId == "zero_dce") zeroDceRunner.invalidate()
-                    val refreshed = LocalModelRegistry.inspectModels(context)
+                    if (modelId == EmbeddedLlmEngine.MODEL_SLOT_ID) embeddedLlmEngine.invalidateAsync()
+                    val refreshed = decorateModelsWithActiveState(LocalModelRegistry.inspectModels(context))
+                    val llmProbe = embeddedLlmEngine.probeStatus()
                     val successMsg = "Installed ${result.file.name} (${LocalModelRegistry.formatFileSize(result.bytesWritten)} • SHA: ${result.sha256Prefix})"
                     _uiState.update {
                         it.copy(
                             localModels = refreshed,
+                            llmState = it.llmState.copy(
+                                status = if (llmProbe.modelInstalled) EmbeddedLlmStatus.READY else EmbeddedLlmStatus.NOT_INSTALLED,
+                                activeModelName = llmProbe.modelName,
+                                backendLabel = llmProbe.backendLabel,
+                                modelInstalled = llmProbe.modelInstalled,
+                                lastError = llmProbe.lastError
+                            ),
                             activeDownloadModelId = null,
                             hfDownloadProgress = 0f,
                             hfDownloadBytesLabel = "",
@@ -1412,7 +1449,8 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                             modelImportFeedback = successMsg,
                             hfBrowserState = it.hfBrowserState.copy(
                                 downloadError = null,
-                                downloadSuccessMessage = successMsg
+                                downloadSuccessMessage = successMsg,
+                                activeDownloadRepoFileKey = null
                             )
                         )
                     }
@@ -1427,7 +1465,8 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                             modelImportFeedback = result.message,
                             hfBrowserState = it.hfBrowserState.copy(
                                 downloadError = result.message,
-                                downloadSuccessMessage = null
+                                downloadSuccessMessage = null,
+                                activeDownloadRepoFileKey = null
                             )
                         )
                     }
@@ -1444,7 +1483,8 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 activeDownloadModelId = null,
                 hfDownloadProgress = 0f,
                 hfDownloadBytesLabel = "",
-                modelImportFeedback = "Model download cancelled."
+                modelImportFeedback = "Model download cancelled.",
+                hfBrowserState = it.hfBrowserState.copy(activeDownloadRepoFileKey = null)
             )
         }
     }
@@ -1537,71 +1577,139 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         return Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
     }
 
-    private fun recomputePreviewAndHistogram(original: Bitmap, params: EditParams) {
+    private fun decorateModelsWithActiveState(models: List<LocalModelInfo>): List<LocalModelInfo> =
+        models.map { item ->
+            item.copy(isActive = item.isReady && item.statusLabel.startsWith("Installed"))
+        }
+
+    private fun recomputePreviewAndHistogram(
+        original: Bitmap,
+        params: EditParams,
+        isInteractive: Boolean = false
+    ) {
         previewJob?.cancel()
-        previewJob = viewModelScope.launch {
-            delay(24L)
-            val safeInput = capBitmapEdge(original, MAX_PREVIEW_EDGE_PX)
-            val taskLabel = if (params.denoise > 0 && nafnetDenoiser.hasInstalledWeights()) {
-                "Enhancing with NAFNet…"
-            } else if (params.enhancementStrength > 0 && zeroDceRunner.hasInstalledWeights()) {
-                "Enhancing with Zero-DCE…"
-            } else {
-                "Enhancing photo…"
-            }
-            _uiState.update {
-                it.copy(
-                    activeEngineStatus = it.activeEngineStatus.copy(
-                        isInferenceRunning = true,
-                        activeTaskLabel = taskLabel
+        settledPreviewJob?.cancel()
+
+        if (isInteractive) {
+            // Fast, responsive slider drag path: 72ms debounce + 960px cap.
+            // If the previous CIELAB pass took > 120ms, show an instant ColorMatrix preview first
+            // and schedule the full CIELAB/model pass once dragging settles.
+            val useFastColorMatrixFirst = lastCielabDurationMs > 120L
+            previewJob = viewModelScope.launch {
+                delay(72L)
+                val dragInput = capBitmapEdge(original, INTERACTIVE_PREVIEW_EDGE_PX)
+                val rendered = if (useFastColorMatrixFirst) {
+                    withContext(Dispatchers.Default) {
+                        previewMutex.withLock {
+                            fallbackMatrixEnhancer.enhance(dragInput, params)
+                        }
+                    }
+                } else {
+                    runFullPreviewPass(dragInput, params, updateDuration = true)
+                }
+                val freshAdjusted = if (rendered === original || rendered === dragInput) {
+                    rendered.copy(Bitmap.Config.ARGB_8888, false)
+                } else {
+                    rendered
+                }
+                val histogram = ImagePreviewPipeline.computeHistogram(freshAdjusted)
+                _uiState.update {
+                    it.copy(
+                        adjustedPreview = freshAdjusted,
+                        histogram = histogram
                     )
-                )
+                }
             }
 
-            val startMs = System.currentTimeMillis()
-            val adjusted = withContext(Dispatchers.Default) {
-                try {
-                    colorEnhancer.enhance(safeInput, params)
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: OutOfMemoryError) {
-                    System.gc()
-                    val msg = "Low memory during CIELAB pass — fell back to ColorMatrix preview."
-                    CrashLogStore.recordError(getApplication(), "PreviewOOM", e)
-                    recordModelFallbackError(msg)
-                    fallbackMatrixEnhancer.enhance(safeInput, params)
-                } catch (t: Throwable) {
-                    val msg = "Enhancer fallback: ${t.javaClass.simpleName}: ${t.message}"
-                    CrashLogStore.recordError(getApplication(), "PreviewError", t)
-                    recordModelFallbackError(msg)
-                    fallbackMatrixEnhancer.enhance(safeInput, params)
+            if (useFastColorMatrixFirst) {
+                settledPreviewJob = viewModelScope.launch {
+                    delay(220L)
+                    runSettledPreview(original, params)
                 }
             }
-            // Always assign a fresh Bitmap reference so Compose reliably recomposes the AFTER side.
-            val freshAdjusted = if (adjusted === original || adjusted === safeInput) {
-                adjusted.copy(Bitmap.Config.ARGB_8888, false)
-            } else {
-                adjusted
-            }
-            val elapsedMs = System.currentTimeMillis() - startMs
-            val histogram = ImagePreviewPipeline.computeHistogram(freshAdjusted)
-            _uiState.update {
-                val activeName = if (params.denoise > 0 && it.activeEngineStatus.denoiseEngineLabel.contains("NAFNet")) {
-                    it.activeEngineStatus.denoiseEngineLabel
-                } else {
-                    it.activeEngineStatus.colorEngineLabel.replace(" Fallback", "")
-                }
-                it.copy(
-                    adjustedPreview = freshAdjusted,
-                    histogram = histogram,
-                    activeEngineStatus = it.activeEngineStatus.copy(
-                        isInferenceRunning = false,
-                        activeTaskLabel = null,
-                        lastInferenceMs = elapsedMs,
-                        lastCompletedLabel = activeName
-                    )
+            return
+        }
+
+        previewJob = viewModelScope.launch {
+            delay(24L)
+            runSettledPreview(original, params)
+        }
+    }
+
+    private suspend fun runSettledPreview(original: Bitmap, params: EditParams) {
+        val safeInput = capBitmapEdge(original, MAX_PREVIEW_EDGE_PX)
+        val taskLabel = if (params.denoise > 0 && nafnetDenoiser.hasInstalledWeights()) {
+            "Enhancing with NAFNet…"
+        } else if (params.enhancementStrength > 0 && zeroDceRunner.hasInstalledWeights()) {
+            "Enhancing with Zero-DCE…"
+        } else {
+            "Enhancing photo…"
+        }
+        _uiState.update {
+            it.copy(
+                activeEngineStatus = it.activeEngineStatus.copy(
+                    isInferenceRunning = true,
+                    activeTaskLabel = taskLabel
                 )
+            )
+        }
+
+        val startMs = System.currentTimeMillis()
+        val adjusted = runFullPreviewPass(safeInput, params, updateDuration = true)
+        // Always assign a fresh Bitmap reference so Compose reliably recomposes the AFTER side.
+        val freshAdjusted = if (adjusted === original || adjusted === safeInput) {
+            adjusted.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            adjusted
+        }
+        val elapsedMs = System.currentTimeMillis() - startMs
+        val histogram = ImagePreviewPipeline.computeHistogram(freshAdjusted)
+        _uiState.update {
+            val activeName = if (params.denoise > 0 && it.activeEngineStatus.denoiseEngineLabel.contains("NAFNet")) {
+                it.activeEngineStatus.denoiseEngineLabel
+            } else {
+                it.activeEngineStatus.colorEngineLabel.replace(" Fallback", "")
             }
+            it.copy(
+                adjustedPreview = freshAdjusted,
+                histogram = histogram,
+                activeEngineStatus = it.activeEngineStatus.copy(
+                    isInferenceRunning = false,
+                    activeTaskLabel = null,
+                    lastInferenceMs = elapsedMs,
+                    lastCompletedLabel = activeName
+                )
+            )
+        }
+    }
+
+    private suspend fun runFullPreviewPass(
+        safeInput: Bitmap,
+        params: EditParams,
+        updateDuration: Boolean
+    ): Bitmap = withContext(Dispatchers.Default) {
+        previewMutex.withLock {
+            val passStart = System.currentTimeMillis()
+            val out = try {
+                colorEnhancer.enhance(safeInput, params)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                System.gc()
+                val msg = "Low memory during CIELAB pass — fell back to ColorMatrix preview."
+                CrashLogStore.recordError(getApplication(), "PreviewOOM", e)
+                recordModelFallbackError(msg)
+                fallbackMatrixEnhancer.enhance(safeInput, params)
+            } catch (t: Throwable) {
+                val msg = "Enhancer fallback: ${t.javaClass.simpleName}: ${t.message}"
+                CrashLogStore.recordError(getApplication(), "PreviewError", t)
+                recordModelFallbackError(msg)
+                fallbackMatrixEnhancer.enhance(safeInput, params)
+            }
+            if (updateDuration) {
+                lastCielabDurationMs = System.currentTimeMillis() - passStart
+            }
+            out
         }
     }
 
@@ -1610,9 +1718,11 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
 
     override fun onCleared() {
         previewJob?.cancel()
+        settledPreviewJob?.cancel()
         tileProcessingJob?.cancel()
         modelDownloadJob?.cancel()
         hfSearchJob?.cancel()
+        embeddedLlmEngine.closeAsync()
         onnxSessionCache.close()
         zeroDceRunner.close()
         fullResUpscaled = null
@@ -1621,6 +1731,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     companion object {
+        const val INTERACTIVE_PREVIEW_EDGE_PX = 960
         const val MAX_PREVIEW_EDGE_PX = 1280
     }
 }

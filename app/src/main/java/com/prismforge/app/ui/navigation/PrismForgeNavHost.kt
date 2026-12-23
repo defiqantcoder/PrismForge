@@ -26,7 +26,6 @@ import com.prismforge.app.ui.screens.FoldableEditorScreen
 import com.prismforge.app.ui.screens.FullGalleryScreen
 import com.prismforge.app.ui.screens.HfModelBrowserSheet
 import com.prismforge.app.ui.screens.HomeScreen
-import com.prismforge.app.ui.screens.PocketPalFallbackDialog
 import com.prismforge.app.ui.screens.SettingsScreen
 import com.prismforge.app.ui.screens.TiledProcessingOverlay
 import com.prismforge.app.ui.screens.UpscalePanel
@@ -67,7 +66,7 @@ fun PrismForgeNavHost(
         }
     }
 
-    // Offline local model weight picker (.onnx / .tflite copied into filesDir/models/)
+    // Offline local model weight picker (.litertlm / .onnx / .tflite copied into filesDir/models/)
     var pendingModelImportId by remember { mutableStateOf<String?>(null) }
     val modelPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -188,7 +187,7 @@ fun PrismForgeNavHost(
 
             composable(Routes.SETTINGS) {
                 SettingsScreen(
-                    pocketPalState = uiState.pocketPalState,
+                    llmState = uiState.llmState,
                     localModels = uiState.localModels,
                     modelImportFeedback = uiState.modelImportFeedback,
                     gpuAccelerationEnabled = uiState.gpuAccelerationEnabled,
@@ -206,9 +205,7 @@ fun PrismForgeNavHost(
                     activeDownloadModelId = uiState.activeDownloadModelId,
                     lastModelError = uiState.activeEngineStatus.lastModelError,
                     lastCrashLog = uiState.lastCrashLog,
-                    onEndpointChange = viewModel::updatePocketPalEndpoint,
-                    onTestConnection = viewModel::pingPocketPal,
-                    onPreviewFallbackDialog = viewModel::showFallbackPreviewDialog,
+                    onBrowseLlmModels = { viewModel.openHfBrowserForSlot("prompt_llm") },
                     onSaveHfToken = viewModel::saveHfToken,
                     onVerifyHfToken = viewModel::verifyHfToken,
                     onClearHfToken = viewModel::clearHfToken,
@@ -230,10 +227,11 @@ fun PrismForgeNavHost(
             }
         }
 
-        // Modal Bottom Sheet: PocketPal-style Hugging Face Model Browser
+        // Modal Bottom Sheet: AI Model Library (LiteRT-LM / ONNX / TFLite)
         if (uiState.hfBrowserState.isOpen) {
             HfModelBrowserSheet(
                 state = uiState.hfBrowserState,
+                localModels = uiState.localModels,
                 activeDownloadModelId = uiState.activeDownloadModelId,
                 downloadProgress = uiState.hfDownloadProgress,
                 downloadBytesLabel = uiState.hfDownloadBytesLabel,
@@ -243,18 +241,24 @@ fun PrismForgeNavHost(
                 onSelectRepo = viewModel::selectHfRepo,
                 onDownloadFile = viewModel::downloadHfFile,
                 onCancelDownload = viewModel::cancelModelDownload,
+                onVerifyModel = viewModel::verifyLocalModel,
+                onDeleteModel = viewModel::removeLocalModel,
                 onDismiss = viewModel::closeHfBrowser
             )
         }
 
-        // Modal Bottom Sheet: Local AI Assistant (PocketPal Bridge)
+        // Modal Bottom Sheet: Built-In AI Assistant (LiteRT-LM / Heuristics)
         if (uiState.showAiPromptSheet) {
             AiPromptSheet(
                 promptDraft = uiState.promptDraft,
-                pocketPalState = uiState.pocketPalState,
+                llmState = uiState.llmState,
                 statusMessage = uiState.promptStatusMessage,
                 onPromptChange = viewModel::updatePromptDraft,
                 onApplyPrompt = { prompt -> viewModel.submitAiPrompt(prompt) },
+                onOpenModelDownload = {
+                    viewModel.setAiPromptSheetVisible(false)
+                    viewModel.openHfBrowserForSlot("prompt_llm")
+                },
                 onDismiss = { viewModel.setAiPromptSheetVisible(false) }
             )
         }
@@ -285,27 +289,5 @@ fun PrismForgeNavHost(
             state = uiState.processingState,
             onCancel = viewModel::cancelTiledProcessing
         )
-
-        // Dialog: PocketPal Offline Fallback
-        if (uiState.showOfflineFallbackDialog) {
-            PocketPalFallbackDialog(
-                endpointUrl = uiState.pocketPalState.endpointUrl,
-                errorMessage = uiState.pocketPalState.lastError,
-                onUseOpenCvPreset = {
-                    viewModel.applyAutoEnhancePreset()
-                    viewModel.dismissFallbackDialog()
-                },
-                onLaunchPocketPal = {
-                    val launchIntent = context.packageManager.getLaunchIntentForPackage("com.pocketpalai")
-                    if (launchIntent != null) {
-                        context.startActivity(launchIntent)
-                    } else {
-                        navController.navigate(Routes.SETTINGS)
-                    }
-                    viewModel.dismissFallbackDialog()
-                },
-                onDismiss = viewModel::dismissFallbackDialog
-            )
-        }
     }
 }

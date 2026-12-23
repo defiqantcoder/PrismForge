@@ -35,7 +35,9 @@ data class RecommendedModel(
     val sizeHint: String,
     val runtimeLabel: String,
     val tileHint: String,
-    val description: String
+    val description: String,
+    val isGated: Boolean = false,
+    val quantLabel: String = ""
 )
 
 data class ModelManifestEntry(
@@ -63,8 +65,20 @@ object LocalModelRegistry {
     const val MANIFEST_FILE_NAME = "models_manifest.json"
     const val MIN_MODEL_BYTES = 100L * 1024L // Reject tiny ONNX HTML/redirect stubs (< 100 KB)
     const val MIN_TFLITE_BYTES = 16L * 1024L // Compact LiteRT FlatBuffer models (magic verified)
+    const val MIN_LITERTLM_BYTES = 10L * 1024L * 1024L // Reject incomplete LiteRT-LM bundles (< 10 MB)
 
     val supportedModels: List<ModelSpec> = listOf(
+        ModelSpec(
+            id = "prompt_llm",
+            name = "Built-In Prompt AI (LLM)",
+            fileName = "prompt_llm.litertlm",
+            runtime = "LiteRT-LM",
+            approxSizeLabel = "~610 MB",
+            defaultHfQuery = "litertlm",
+            defaultHfFilter = HfFormatFilter.LITERTLM,
+            recommendedRepoId = "litert-community/Qwen3-0.6B",
+            recommendedFileName = "Qwen3-0.6B.litertlm"
+        ),
         ModelSpec(
             id = "zero_dce",
             name = "Zero-DCE (Low-Light)",
@@ -112,6 +126,34 @@ object LocalModelRegistry {
     )
 
     val recommendedModels: List<RecommendedModel> = listOf(
+        RecommendedModel(
+            displayName = "Qwen3 0.6B (Fast Built-In Prompt AI)",
+            targetSlotId = "prompt_llm",
+            slotBadge = "LLM",
+            repoId = "litert-community/Qwen3-0.6B",
+            fileName = "Qwen3-0.6B.litertlm",
+            downloadUrl = "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B.litertlm?download=true",
+            sizeHint = "~610 MB",
+            runtimeLabel = "LiteRT-LM",
+            tileHint = "GPU/CPU • thinking off",
+            description = "Fast, lightweight on-device LLM that converts plain-language photo edit prompts into exact adjustment sliders completely offline.",
+            isGated = false,
+            quantLabel = "INT4 / Dynamic"
+        ),
+        RecommendedModel(
+            displayName = "Qwen2.5 1.5B Instruct (High-Accuracy Prompt AI)",
+            targetSlotId = "prompt_llm",
+            slotBadge = "LLM",
+            repoId = "litert-community/Qwen2.5-1.5B-Instruct",
+            fileName = "Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm",
+            downloadUrl = "https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv4096.litertlm?download=true",
+            sizeHint = "~1.6 GB",
+            runtimeLabel = "LiteRT-LM",
+            tileHint = "GPU/CPU • 4K ctx",
+            description = "Higher-accuracy Q8 quantized instruction model for nuanced multi-step lighting, mood, and color grading prompts on-device.",
+            isGated = false,
+            quantLabel = "Q8"
+        ),
         RecommendedModel(
             displayName = "Zero-DCE (Fast Low-Light Recovery)",
             targetSlotId = "zero_dce",
@@ -309,7 +351,12 @@ object LocalModelRegistry {
         if (!file.exists()) return "File missing"
         val size = file.length()
         val isTflite = expectedFileName.endsWith(".tflite", ignoreCase = true)
-        val minBytes = if (isTflite) MIN_TFLITE_BYTES else MIN_MODEL_BYTES
+        val isLiteRtLm = expectedFileName.endsWith(".litertlm", ignoreCase = true)
+        val minBytes = when {
+            isLiteRtLm -> MIN_LITERTLM_BYTES
+            isTflite -> MIN_TFLITE_BYTES
+            else -> MIN_MODEL_BYTES
+        }
         if (size < minBytes) {
             return "File too small (${formatFileSize(size)}) — likely an incomplete redirect or error page"
         }

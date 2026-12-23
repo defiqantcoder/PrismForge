@@ -163,18 +163,20 @@ data class ExportSettings(
     val saveFolderLabel: String = "Save to Camera Roll / PrismForge/"
 )
 
-enum class PocketPalConnectionStatus {
-    CONNECTED,
-    OFFLINE,
-    CHECKING
+enum class EmbeddedLlmStatus {
+    NOT_INSTALLED,
+    LOADING,
+    READY,
+    ERROR
 }
 
 @Immutable
-data class PocketPalState(
-    val endpointUrl: String = "http://127.0.0.1:8080/v1",
-    val status: PocketPalConnectionStatus = PocketPalConnectionStatus.OFFLINE,
-    val activeModelName: String = "Dolphin-Llama-3.2-3B-Q4_K_M",
-    val lastLatencyLabel: String = "0.3s",
+data class EmbeddedLlmState(
+    val status: EmbeddedLlmStatus = EmbeddedLlmStatus.NOT_INSTALLED,
+    val activeModelName: String = "Instant Heuristics (No LLM downloaded)",
+    val backendLabel: String = "Heuristics",
+    val modelInstalled: Boolean = false,
+    val lastLatencyLabel: String = "instant",
     val lastError: String? = null,
     val isGenerating: Boolean = false
 )
@@ -186,7 +188,8 @@ data class LocalModelInfo(
     val metaLine: String,
     val statusLabel: String,
     val isReady: Boolean,
-    val verifyStatus: String? = null
+    val verifyStatus: String? = null,
+    val isActive: Boolean = false
 )
 
 @Immutable

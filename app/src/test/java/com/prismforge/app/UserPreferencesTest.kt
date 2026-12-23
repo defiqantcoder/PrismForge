@@ -1,7 +1,6 @@
 package com.prismforge.app
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
-import com.prismforge.app.data.UserPreferences
 import com.prismforge.app.data.UserPreferencesRepository
 import com.prismforge.app.model.ExportFormat
 import kotlinx.coroutines.CoroutineScope
@@ -31,7 +30,6 @@ class UserPreferencesTest {
             val repo = UserPreferencesRepository(dataStore)
 
             val defaults = repo.preferencesFlow.first()
-            assertEquals(UserPreferences.DEFAULT_ENDPOINT, defaults.pocketPalEndpointUrl)
             assertTrue(defaults.gpuAccelerationEnabled)
             assertTrue(defaults.tiledInferenceEnabled)
             assertTrue(defaults.stripExifByDefault)
@@ -40,7 +38,6 @@ class UserPreferencesTest {
             assertEquals(95, defaults.lastExportQuality)
             assertFalse(defaults.previewUnfoldedLayout)
 
-            repo.setPocketPalEndpointUrl("http://localhost:9000/v1")
             repo.setGpuAccelerationEnabled(false)
             repo.setTiledInferenceEnabled(false)
             repo.setStripExifByDefault(false)
@@ -50,7 +47,6 @@ class UserPreferencesTest {
             repo.setPreviewUnfoldedLayout(true)
 
             val updated = repo.preferencesFlow.first()
-            assertEquals("http://localhost:9000/v1", updated.pocketPalEndpointUrl)
             assertFalse(updated.gpuAccelerationEnabled)
             assertFalse(updated.tiledInferenceEnabled)
             assertFalse(updated.stripExifByDefault)

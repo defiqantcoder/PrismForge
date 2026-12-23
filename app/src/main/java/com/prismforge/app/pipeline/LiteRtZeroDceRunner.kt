@@ -2,8 +2,9 @@ package com.prismforge.app.pipeline
 
 import android.content.Context
 import android.graphics.Bitmap
+import com.google.ai.edge.litert.Accelerator
+import com.google.ai.edge.litert.CompiledModel
 import org.tensorflow.lite.Interpreter
-import org.tensorflow.lite.gpu.GpuDelegate
 import java.io.Closeable
 import java.io.File
 import java.nio.ByteBuffer
@@ -11,10 +12,12 @@ import java.nio.ByteOrder
 import kotlin.math.abs
 
 /**
- * Cached LiteRT `Interpreter` runner for `filesDir/models/zero_dce.tflite`.
+ * Cached LiteRT runner for `filesDir/models/zero_dce.tflite`.
  *
- * Uses optional GPU delegate when hardware acceleration is enabled, falling back cleanly
- * to CPU threads. Always close from `ViewModel.onCleared()` to release native memory.
+ * LiteRT 2.4.1 removed the legacy Java `org.tensorflow.lite.gpu.GpuDelegate` class in favor
+ * of [CompiledModel] with [Accelerator.GPU]. When hardware acceleration is enabled we try
+ * [CompiledModel] GPU first, falling back cleanly to multi-threaded CPU [Interpreter].
+ * Always close from `ViewModel.onCleared()` to release native memory.
  */
 class LiteRtZeroDceRunner(
     private val context: Context,
@@ -25,7 +28,9 @@ class LiteRtZeroDceRunner(
     private var cachedLastModified: Long = 0L
     private var cachedUseGpu: Boolean = false
     private var interpreter: Interpreter? = null
-    private var gpuDelegate: GpuDelegate? = null
+    private var compiledModel: CompiledModel? = null
+    private var cachedInShape: IntArray? = null
+    private var cachedOutShape: IntArray? = null
     @Volatile
     var lastError: String? = null
         private set
@@ -42,51 +47,46 @@ class LiteRtZeroDceRunner(
         lastError = null
         val modelFile = LocalModelRegistry.resolvePrivateModelFile(context, MODEL_FILE) ?: return null
         val useGpu = useHardwareAccelerationProvider()
-        val interp = getOrCreateInterpreter(modelFile, useGpu) ?: return null
+        if (!ensureLoaded(modelFile, useGpu)) return null
 
         return try {
-            val inTensor = interp.getInputTensor(0)
-            val inShape = inTensor.shape() // Expected NHWC: [1, H, W, 3]
+            val inShape = cachedInShape ?: return null // Expected NHWC: [1, H, W, 3]
+            val outShape = cachedOutShape ?: return null
             if (inShape.size != 4 || inShape[3] != 3) return null
 
             val inH = inShape[1].coerceAtLeast(1)
             val inW = inShape[2].coerceAtLeast(1)
             val resized = Bitmap.createScaledBitmap(source, inW, inH, true)
 
-            val inputBuffer = ByteBuffer.allocateDirect(4 * inW * inH * 3).order(ByteOrder.nativeOrder())
             val pixels = IntArray(inW * inH)
             resized.getPixels(pixels, 0, inW, 0, 0, inW, inH)
             if (resized !== source) resized.recycle()
 
+            val inputFloats = FloatArray(inW * inH * 3)
             var inLumaSum = 0.0
+            var offset = 0
             for (p in pixels) {
                 val r = ((p ushr 16) and 0xFF) / 255f
                 val g = ((p ushr 8) and 0xFF) / 255f
                 val b = (p and 0xFF) / 255f
-                inputBuffer.putFloat(r)
-                inputBuffer.putFloat(g)
-                inputBuffer.putFloat(b)
+                inputFloats[offset++] = r
+                inputFloats[offset++] = g
+                inputFloats[offset++] = b
                 inLumaSum += (0.299 * r + 0.587 * g + 0.114 * b)
             }
-            inputBuffer.rewind()
 
-            val outTensor = interp.getOutputTensor(0)
-            val outShape = outTensor.shape()
             val outCount = outShape.fold(1) { acc, dim -> acc * dim.coerceAtLeast(1) }
-            val outBuffer = ByteBuffer.allocateDirect(4 * outCount).order(ByteOrder.nativeOrder())
-
-            interp.run(inputBuffer, outBuffer)
-            outBuffer.rewind()
+            val outFloats = runInference(inputFloats, outCount) ?: return null
 
             val channels = outShape.lastOrNull() ?: 3
             if (channels == 3) {
-                // Enhanced RGB output tensor: derive effective curve alpha from luminance lift.
                 val planePixels = outCount / 3
                 var outLumaSum = 0.0
                 for (i in 0 until planePixels) {
-                    val r = outBuffer.float.coerceIn(0f, 1f)
-                    val g = outBuffer.float.coerceIn(0f, 1f)
-                    val b = outBuffer.float.coerceIn(0f, 1f)
+                    val base = i * 3
+                    val r = outFloats[base].coerceIn(0f, 1f)
+                    val g = outFloats[base + 1].coerceIn(0f, 1f)
+                    val b = outFloats[base + 2].coerceIn(0f, 1f)
                     outLumaSum += (0.299 * r + 0.587 * g + 0.114 * b)
                 }
                 val meanIn = (inLumaSum / pixels.size).toFloat().coerceIn(0.01f, 0.99f)
@@ -94,10 +94,9 @@ class LiteRtZeroDceRunner(
                 val lift = (meanOut - meanIn).coerceAtLeast(0f)
                 (lift / (meanIn * (1f - meanIn)).coerceAtLeast(0.05f)).coerceIn(0f, 0.65f)
             } else {
-                // Direct curve-parameter map output (e.g., 24-channel Zero-DCE alpha stack).
                 var sumAlpha = 0.0
                 for (i in 0 until outCount) {
-                    sumAlpha += abs(outBuffer.float.toDouble())
+                    sumAlpha += abs(outFloats[i].toDouble())
                 }
                 (sumAlpha / outCount).toFloat().coerceIn(0f, 0.65f)
             }
@@ -107,66 +106,100 @@ class LiteRtZeroDceRunner(
         }
     }
 
+    private fun runInference(inputFloats: FloatArray, outCount: Int): FloatArray? {
+        val cm = compiledModel
+        if (cm != null) {
+            return try {
+                val inBuffers = cm.createInputBuffers(0)
+                val outBuffers = cm.createOutputBuffers(0)
+                try {
+                    inBuffers.first().writeFloat(inputFloats)
+                    cm.run(inBuffers, outBuffers, 0)
+                    outBuffers.first().readFloat()
+                } finally {
+                    inBuffers.forEach { runCatching { it.close() } }
+                    outBuffers.forEach { runCatching { it.close() } }
+                }
+            } catch (_: Throwable) {
+                // Fall back to Interpreter if CompiledModel GPU run throws.
+                runViaInterpreter(inputFloats, outCount)
+            }
+        }
+        return runViaInterpreter(inputFloats, outCount)
+    }
+
+    private fun runViaInterpreter(inputFloats: FloatArray, outCount: Int): FloatArray? {
+        val interp = interpreter ?: return null
+        val inputBuffer = ByteBuffer.allocateDirect(4 * inputFloats.size).order(ByteOrder.nativeOrder())
+        inputBuffer.asFloatBuffer().put(inputFloats)
+        inputBuffer.rewind()
+
+        val outBuffer = ByteBuffer.allocateDirect(4 * outCount).order(ByteOrder.nativeOrder())
+        interp.run(inputBuffer, outBuffer)
+        outBuffer.rewind()
+        val result = FloatArray(outCount)
+        outBuffer.asFloatBuffer().get(result)
+        return result
+    }
+
     @Synchronized
     fun invalidate() {
         close()
     }
 
     @Synchronized
-    private fun getOrCreateInterpreter(modelFile: File, useGpu: Boolean): Interpreter? {
+    private fun ensureLoaded(modelFile: File, useGpu: Boolean): Boolean {
         if (
-            interpreter != null &&
+            (interpreter != null || compiledModel != null) &&
             cachedPath == modelFile.absolutePath &&
             cachedLastModified == modelFile.lastModified() &&
             cachedUseGpu == useGpu
         ) {
-            return interpreter
+            return true
         }
 
         close()
 
-        if (useGpu) {
-            try {
-                val delegate = GpuDelegate()
-                val options = Interpreter.Options().apply {
-                    addDelegate(delegate)
-                }
-                val created = Interpreter(modelFile, options)
-                gpuDelegate = delegate
-                interpreter = created
-                cachedPath = modelFile.absolutePath
-                cachedLastModified = modelFile.lastModified()
-                cachedUseGpu = true
-                lastError = null
-                return created
-            } catch (_: Throwable) {
-                // Fall back to CPU interpreter below.
-            }
-        }
-
-        return try {
+        // Load CPU Interpreter first to inspect exact input/output tensor shapes reliably.
+        val cpuInterp = try {
             val options = Interpreter.Options().apply {
                 setNumThreads(4)
             }
-            val created = Interpreter(modelFile, options)
-            interpreter = created
-            cachedPath = modelFile.absolutePath
-            cachedLastModified = modelFile.lastModified()
-            cachedUseGpu = false
-            lastError = null
-            created
+            Interpreter(modelFile, options)
         } catch (t: Throwable) {
             lastError = "LiteRT load failed (${modelFile.name}): ${t.javaClass.simpleName}: ${t.message}"
-            null
+            return false
         }
+
+        cachedInShape = runCatching { cpuInterp.getInputTensor(0).shape() }.getOrNull()
+        cachedOutShape = runCatching { cpuInterp.getOutputTensor(0).shape() }.getOrNull()
+        interpreter = cpuInterp
+        cachedPath = modelFile.absolutePath
+        cachedLastModified = modelFile.lastModified()
+        cachedUseGpu = useGpu
+        lastError = null
+
+        if (useGpu) {
+            try {
+                compiledModel = CompiledModel.create(
+                    modelFile.absolutePath,
+                    CompiledModel.Options(Accelerator.GPU)
+                )
+            } catch (_: Throwable) {
+                compiledModel = null
+            }
+        }
+        return true
     }
 
     @Synchronized
     override fun close() {
+        try { compiledModel?.close() } catch (_: Throwable) {}
+        compiledModel = null
         try { interpreter?.close() } catch (_: Throwable) {}
         interpreter = null
-        try { gpuDelegate?.close() } catch (_: Throwable) {}
-        gpuDelegate = null
+        cachedInShape = null
+        cachedOutShape = null
         cachedPath = null
         cachedLastModified = 0L
     }

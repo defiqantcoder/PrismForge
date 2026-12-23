@@ -44,9 +44,11 @@ class EditParamsTest {
         val preset = EditParams.AutoEnhancePreset
         assertFalse(preset.isDefault)
         assertEquals(preset, preset.clamped())
-        assertEquals("+0.35", EditParams.formatEv(preset.exposure))
-        assertEquals("-15", EditParams.formatSigned(preset.highlights))
-        assertEquals("+28", EditParams.formatSigned(preset.shadows))
+        assertEquals("+0.12", EditParams.formatEv(preset.exposure))
+        assertEquals("-18", EditParams.formatSigned(preset.highlights))
+        assertEquals("+14", EditParams.formatSigned(preset.shadows))
+        assertEquals(16, preset.contrast)
+        assertEquals(55, preset.enhancementStrength)
     }
 
     @Test

@@ -14,6 +14,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FilterDrama
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Sync
@@ -34,8 +35,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.prismforge.app.data.SampleGallery
-import com.prismforge.app.model.PocketPalConnectionStatus
-import com.prismforge.app.model.PocketPalState
+import com.prismforge.app.model.EmbeddedLlmState
+import com.prismforge.app.model.EmbeddedLlmStatus
 import com.prismforge.app.ui.components.ConnectedStatusPill
 import com.prismforge.app.ui.components.PrismPrimaryButton
 import com.prismforge.app.ui.theme.CardBorder
@@ -51,10 +52,11 @@ import com.prismforge.app.ui.theme.VioletAccent
 @Composable
 fun AiPromptSheet(
     promptDraft: String,
-    pocketPalState: PocketPalState,
+    llmState: EmbeddedLlmState,
     statusMessage: String?,
     onPromptChange: (String) -> Unit,
     onApplyPrompt: (String) -> Unit,
+    onOpenModelDownload: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -80,7 +82,7 @@ fun AiPromptSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Local AI Assistant",
+                        text = "Built-In AI Assistant",
                         style = MaterialTheme.typography.titleMedium,
                         color = OnSurface
                     )
@@ -90,28 +92,77 @@ fun AiPromptSheet(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Close,
-                            contentDescription = "Close Local AI Assistant",
+                            contentDescription = "Close AI Assistant",
                             tint = OnSurfaceVariant
                         )
                     }
                 }
 
-                val isConnected = pocketPalState.status == PocketPalConnectionStatus.CONNECTED
+                val isReady = llmState.status == EmbeddedLlmStatus.READY
+                val pillLabel = when (llmState.status) {
+                    EmbeddedLlmStatus.READY -> "Built-In LLM • Ready (${llmState.backendLabel})"
+                    EmbeddedLlmStatus.LOADING -> "Built-In LLM • Loading…"
+                    EmbeddedLlmStatus.ERROR -> "Instant Heuristics • LLM Fallback"
+                    EmbeddedLlmStatus.NOT_INSTALLED -> "Instant Heuristics • Built-In LLM Not Downloaded"
+                }
                 ConnectedStatusPill(
-                    label = if (isConnected) {
-                        "PocketPal Local LLM • Connected"
-                    } else {
-                        "PocketPal Local LLM • Offline"
-                    },
-                    isConnected = isConnected
+                    label = pillLabel,
+                    isConnected = isReady
                 )
             }
 
-            Text(
-                text = "Describe natural adjustments in plain language. Models run entirely on-device via 127.0.0.1:8080.",
-                style = MaterialTheme.typography.bodySmall,
-                color = OnSurfaceVariant
-            )
+            if (!llmState.modelInstalled) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = CardSurface,
+                    border = BorderStroke(1.dp, VioletAccent.copy(alpha = 0.6f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Prompts work now via heuristics",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = OnSurface
+                            )
+                            Text(
+                                text = "Download Qwen3 0.6B (~610 MB, no token needed) for full on-device LLM understanding.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = OnSurfaceVariant
+                            )
+                        }
+                        PrismPrimaryButton(
+                            text = "Download Built-In AI Model",
+                            onClick = onOpenModelDownload,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = "Describe natural adjustments in plain language. Powered 100% on-device by LiteRT-LM with zero internet calls.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = OnSurfaceVariant
+                )
+            }
 
             // 2x2 Suggestion Chips Grid
             val suggestions = SampleGallery.defaultPromptSuggestions
@@ -196,9 +247,9 @@ fun AiPromptSheet(
                     PrismPrimaryButton(
                         text = "Apply",
                         onClick = { onApplyPrompt(promptDraft) },
-                        enabled = !pocketPalState.isGenerating && promptDraft.isNotBlank(),
+                        enabled = !llmState.isGenerating && promptDraft.isNotBlank(),
                         contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                        leadingIcon = if (pocketPalState.isGenerating) {
+                        leadingIcon = if (llmState.isGenerating) {
                             {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(14.dp),
@@ -224,7 +275,7 @@ fun AiPromptSheet(
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = statusMessage ?: "Analyzing tone curves via local LLM • ${pocketPalState.lastLatencyLabel}",
+                    text = statusMessage ?: "Runs 100% locally • ${llmState.backendLabel} • ${llmState.lastLatencyLabel}",
                     style = MonoSm,
                     color = OnSurfaceVariant
                 )

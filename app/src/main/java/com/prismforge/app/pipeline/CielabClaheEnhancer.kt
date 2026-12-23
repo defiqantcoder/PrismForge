@@ -331,10 +331,10 @@ class CielabClaheEnhancer(
                 }
             }
 
-            val claheBlend = ((params.enhancementStrength / 100f) * 0.42f + (params.dehaze / 100f) * 0.18f)
-                .coerceIn(0f, 0.55f)
+            val claheBlend = ((params.enhancementStrength / 100f) * 0.22f + (params.dehaze / 100f) * 0.12f)
+                .coerceIn(0f, 0.28f)
             val lClaheGrid = if (claheBlend > 0.01f) {
-                val clipLimit = 1.6f + (params.dehaze / 100f) * 1.1f
+                val clipLimit = (1.25f + (params.dehaze / 100f) * 0.55f).coerceIn(1.25f, 1.8f)
                 LabColorMath.applyClaheLChannel(
                     lChannel = lGrid,
                     width = gridW,
@@ -398,19 +398,29 @@ class CielabClaheEnhancer(
                     LabColorMath.rgbToLab((p ushr 16) and 0xFF, (p ushr 8) and 0xFF, p and 0xFF, tmp)
                     val l0 = tmp[0]
                     val gIdx = gridRow + min(gridW - 1, x / gridScale)
-                    val claheDelta = (lClaheGrid[gIdx] - lGrid[gIdx]) * claheBlend
+                    // Preserve deep blacks and avoid lifting dark pixels into milky gray haze.
+                    val blackAnchor = ((l0 - 4f) / 22f).coerceIn(0f, 1f)
+                    val claheDelta = (lClaheGrid[gIdx] - lGrid[gIdx]) * claheBlend * blackAnchor
                     var l = (l0 + claheDelta).coerceIn(0f, 100f)
 
                     if (zeroDceAlpha > 0.01f) {
-                        l = LowLightDenoiseStage.zeroDceCurve(l / 100f, zeroDceAlpha, iterations = 3) * 100f
+                        val dceL = LowLightDenoiseStage.zeroDceCurve(l / 100f, zeroDceAlpha, iterations = 3) * 100f
+                        l = l + (dceL - l) * blackAnchor
                     }
 
                     l += evDeltaL
-                    val shadowMask = ((55f - l) / 55f).coerceIn(0f, 1f)
-                    val highlightMask = ((l - 45f) / 55f).coerceIn(0f, 1f)
+                    val shadowMask = ((52f - l) / 52f).coerceIn(0f, 1f) * blackAnchor
+                    val highlightMask = ((l - 48f) / 52f).coerceIn(0f, 1f)
                     l += shadowLift * shadowMask * shadowMask
                     l += highlightRecover * highlightMask * highlightMask
-                    l -= dehazeDeepen * shadowMask
+                    l -= dehazeDeepen * ((60f - l) / 60f).coerceIn(0f, 1f)
+
+                    // Gentle S-curve keeping midtones and shadows punchy when enhancement/dehaze is active.
+                    val normL = (l / 100f).coerceIn(0f, 1f)
+                    val sCurveStrength = ((params.enhancementStrength / 100f) * 0.14f + (params.dehaze / 100f) * 0.08f)
+                        .coerceIn(0f, 0.20f)
+                    val sCurveDelta = (normL * normL * (3f - 2f * normL) - normL) * 100f * sCurveStrength
+                    l = (l + sCurveDelta).coerceIn(0f, 100f)
                     l = (50f + (l - 50f) * contrastFactor).coerceIn(0f, 100f)
 
                     var a = tmp[1] + shiftA + tintShift + warmthShift * 0.18f

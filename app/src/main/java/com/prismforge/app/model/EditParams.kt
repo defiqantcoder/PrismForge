@@ -82,18 +82,18 @@ data class EditParams(
     companion object {
         val Default = EditParams()
 
-        /** Balanced offline preset approximating Google Photos Auto-Enhance (CIELAB CLAHE). */
+        /** Balanced offline preset approximating punchy Auto-Enhance without washing out shadows. */
         val AutoEnhancePreset = EditParams(
-            exposure = 0.35f,
-            highlights = -15,
-            shadows = 28,
-            contrast = 8,
-            clarity = 12,
-            warmth = 10,
-            dehaze = 15,
-            denoise = 12,
-            enhancementStrength = 68,
-            vibrance = 22
+            exposure = 0.12f,
+            highlights = -18,
+            shadows = 14,
+            contrast = 16,
+            clarity = 14,
+            warmth = 6,
+            dehaze = 18,
+            denoise = 10,
+            enhancementStrength = 55,
+            vibrance = 14
         )
 
         fun formatEv(value: Float): String {

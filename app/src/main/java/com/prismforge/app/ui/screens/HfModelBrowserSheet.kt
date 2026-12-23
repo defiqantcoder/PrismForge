@@ -3,6 +3,7 @@ package com.prismforge.app.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,15 +15,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -31,6 +36,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -47,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import com.prismforge.app.data.HfFormatFilter
 import com.prismforge.app.data.HfModelFile
 import com.prismforge.app.data.HfModelRepo
+import com.prismforge.app.model.LocalModelInfo
 import com.prismforge.app.pipeline.LocalModelRegistry
 import com.prismforge.app.pipeline.RecommendedModel
 import com.prismforge.app.ui.components.FormatBadge
@@ -57,6 +64,7 @@ import com.prismforge.app.ui.theme.ErrorColor
 import com.prismforge.app.ui.theme.MonoSm
 import com.prismforge.app.ui.theme.MonoXs
 import com.prismforge.app.ui.theme.ObsidianBg
+import com.prismforge.app.ui.theme.OfflineDot
 import com.prismforge.app.ui.theme.OnPrimaryContainer
 import com.prismforge.app.ui.theme.OnSurface
 import com.prismforge.app.ui.theme.OnSurfaceVariant
@@ -83,13 +91,15 @@ data class HfBrowserState(
     val filesByRepo: Map<String, List<HfModelFile>> = emptyMap(),
     val filesError: String? = null,
     val downloadError: String? = null,
-    val downloadSuccessMessage: String? = null
+    val downloadSuccessMessage: String? = null,
+    val activeDownloadRepoFileKey: String? = null
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HfModelBrowserSheet(
     state: HfBrowserState,
+    localModels: List<LocalModelInfo>,
     activeDownloadModelId: String?,
     downloadProgress: Float,
     downloadBytesLabel: String,
@@ -99,12 +109,16 @@ fun HfModelBrowserSheet(
     onSelectRepo: (String) -> Unit,
     onDownloadFile: (repoId: String, fileName: String, targetModelId: String) -> Unit,
     onCancelDownload: () -> Unit,
+    onVerifyModel: (String) -> Unit,
+    onDeleteModel: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val installedBySlot = localModels.associateBy { it.id }
     val activeDownloadingName = activeDownloadModelId?.let { id ->
         LocalModelRegistry.supportedModels.firstOrNull { it.id == id }?.name ?: id
     }
+    val pct = (downloadProgress * 100f).toInt().coerceIn(0, 100)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -115,7 +129,7 @@ fun HfModelBrowserSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 380.dp, max = 640.dp)
+                .heightIn(min = 420.dp, max = 680.dp)
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -128,7 +142,7 @@ fun HfModelBrowserSheet(
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "Hugging Face Model Browser",
+                        text = "AI Model Library",
                         style = MaterialTheme.typography.titleMedium,
                         color = OnSurface
                     )
@@ -143,7 +157,7 @@ fun HfModelBrowserSheet(
                 IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
-                        contentDescription = "Close model browser",
+                        contentDescription = "Close model library",
                         tint = OnSurfaceVariant
                     )
                 }
@@ -160,7 +174,7 @@ fun HfModelBrowserSheet(
                     onValueChange = onQueryChange,
                     singleLine = true,
                     placeholder = {
-                        Text("Search any .onnx / .tflite model…", color = OnSurfaceVariant)
+                        Text("Search .litertlm / .onnx / .tflite…", color = OnSurfaceVariant)
                     },
                     leadingIcon = {
                         Icon(
@@ -191,8 +205,9 @@ fun HfModelBrowserSheet(
                 )
             }
 
-            // Format Filter Chips
+            // Category / Format Filter Chips
             Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -214,7 +229,7 @@ fun HfModelBrowserSheet(
                 }
             }
 
-            // Active download progress banner (shown for any downloading model across slots)
+            // Top Active Download Progress Banner (always visible regardless of scroll position)
             if (activeDownloadModelId != null) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -241,7 +256,7 @@ fun HfModelBrowserSheet(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Downloading ${activeDownloadingName ?: "model"}… $downloadBytesLabel",
+                                text = "Downloading ${activeDownloadingName ?: "model"} • $downloadBytesLabel ($pct%)",
                                 style = MonoSm,
                                 color = OnSurfaceVariant,
                                 maxLines = 1,
@@ -282,50 +297,71 @@ fun HfModelBrowserSheet(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
                     color = CardSurface,
-                    border = BorderStroke(1.5.dp, com.prismforge.app.ui.theme.OfflineDot)
+                    border = BorderStroke(1.5.dp, OfflineDot)
                 ) {
                     Text(
                         text = state.downloadSuccessMessage,
                         style = MonoSm,
-                        color = com.prismforge.app.ui.theme.OfflineDot,
+                        color = OfflineDot,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                     )
                 }
             }
 
-            // Scrollable Recommended Verified Models + Live Search Results
-            val orderedRecommended = LocalModelRegistry.recommendedModels.sortedByDescending {
-                it.targetSlotId == state.targetModelId
-            }
+            // Filter curated Featured presets according to active chip, prioritizing the active slot.
+            val filteredRecommended = LocalModelRegistry.recommendedModels
+                .filter { model ->
+                    when (state.filter) {
+                        HfFormatFilter.ALL -> true
+                        HfFormatFilter.LITERTLM -> model.fileName.endsWith(".litertlm", ignoreCase = true)
+                        HfFormatFilter.ONNX -> model.fileName.endsWith(".onnx", ignoreCase = true)
+                        HfFormatFilter.TFLITE -> model.fileName.endsWith(".tflite", ignoreCase = true)
+                    }
+                }
+                .sortedByDescending { it.targetSlotId == state.targetModelId }
 
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 8.dp)
             ) {
-                item(key = "recommended_header") {
-                    Text(
-                        text = "Recommended Verified Models",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = OnSurface,
-                        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
-                    )
-                }
+                if (filteredRecommended.isNotEmpty()) {
+                    item(key = "recommended_header") {
+                        Text(
+                            text = "Featured • Ready to Download",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = OnSurface,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                        )
+                    }
 
-                items(
-                    items = orderedRecommended,
-                    key = { "rec_${it.targetSlotId}_${it.repoId}_${it.fileName}" }
-                ) { model ->
-                    val targetSpec = LocalModelRegistry.supportedModels.firstOrNull { it.id == model.targetSlotId }
-                    RecommendedModelCard(
-                        model = model,
-                        targetLocalFileName = targetSpec?.fileName ?: model.targetSlotId,
-                        isForActiveSlot = model.targetSlotId == state.targetModelId,
-                        isDownloadBusy = activeDownloadModelId != null,
-                        onDownload = {
-                            onDownloadFile(model.repoId, model.fileName, model.targetSlotId)
-                        }
-                    )
+                    items(
+                        items = filteredRecommended,
+                        key = { "rec_${it.targetSlotId}_${it.repoId}_${it.fileName}" }
+                    ) { model ->
+                        val targetSpec = LocalModelRegistry.supportedModels.firstOrNull { it.id == model.targetSlotId }
+                        val slotInfo = installedBySlot[model.targetSlotId]
+                        val itemKey = "${model.repoId}/${model.fileName}"
+                        val isDownloadingThis = activeDownloadModelId == model.targetSlotId &&
+                            (state.activeDownloadRepoFileKey == null || state.activeDownloadRepoFileKey == itemKey)
+
+                        RecommendedModelCard(
+                            model = model,
+                            targetLocalFileName = targetSpec?.fileName ?: model.targetSlotId,
+                            slotInfo = slotInfo,
+                            isForActiveSlot = model.targetSlotId == state.targetModelId,
+                            isDownloadBusy = activeDownloadModelId != null,
+                            isDownloadingThis = isDownloadingThis,
+                            downloadProgress = downloadProgress,
+                            downloadBytesLabel = downloadBytesLabel,
+                            onDownload = {
+                                onDownloadFile(model.repoId, model.fileName, model.targetSlotId)
+                            },
+                            onCancelDownload = onCancelDownload,
+                            onVerify = { onVerifyModel(model.targetSlotId) },
+                            onDelete = { onDeleteModel(model.targetSlotId) }
+                        )
+                    }
                 }
 
                 item(key = "search_results_header") {
@@ -335,7 +371,7 @@ fun HfModelBrowserSheet(
                     ) {
                         HorizontalDivider(color = CardBorder, thickness = 1.dp)
                         Text(
-                            text = "Search Results",
+                            text = "Hugging Face Hub Results",
                             style = MaterialTheme.typography.titleSmall,
                             color = OnSurface,
                             modifier = Modifier.padding(top = 4.dp)
@@ -399,11 +435,16 @@ fun HfModelBrowserSheet(
                                 isLoadingFiles = isExpanded && state.isLoadingFiles,
                                 filesError = if (isExpanded) state.filesError else null,
                                 files = files,
+                                activeDownloadRepoFileKey = state.activeDownloadRepoFileKey,
                                 isDownloadBusy = activeDownloadModelId != null,
+                                downloadProgress = downloadProgress,
+                                downloadBytesLabel = downloadBytesLabel,
                                 onToggleExpand = { onSelectRepo(repo.id) },
                                 onDownloadFile = { fileName ->
-                                    onDownloadFile(repo.id, fileName, state.targetModelId)
-                                }
+                                    val inferredSlot = inferTargetSlot(fileName, state.targetModelId)
+                                    onDownloadFile(repo.id, fileName, inferredSlot)
+                                },
+                                onCancelDownload = onCancelDownload
                             )
                         }
                     }
@@ -417,17 +458,31 @@ fun HfModelBrowserSheet(
 private fun RecommendedModelCard(
     model: RecommendedModel,
     targetLocalFileName: String,
+    slotInfo: LocalModelInfo?,
     isForActiveSlot: Boolean,
     isDownloadBusy: Boolean,
-    onDownload: () -> Unit
+    isDownloadingThis: Boolean,
+    downloadProgress: Float,
+    downloadBytesLabel: String,
+    onDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onVerify: () -> Unit,
+    onDelete: () -> Unit
 ) {
+    val isInstalled = slotInfo?.statusLabel?.startsWith("Installed") == true
+    val pct = (downloadProgress * 100f).toInt().coerceIn(0, 100)
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         color = CardSurface,
         border = BorderStroke(
-            width = if (isForActiveSlot) 1.5.dp else 1.dp,
-            color = if (isForActiveSlot) VioletAccent else CardBorder
+            width = if (isForActiveSlot || isDownloadingThis) 1.5.dp else 1.dp,
+            color = when {
+                isDownloadingThis -> VioletAccent
+                isForActiveSlot -> VioletAccent
+                else -> CardBorder
+            }
         )
     ) {
         Column(
@@ -450,6 +505,48 @@ private fun RecommendedModelCard(
                 FormatBadge(text = model.slotBadge)
             }
 
+            // Badges row: Quantization / Format, No Token vs Token Required, Installed / Active
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val fmtBadge = when {
+                    model.fileName.endsWith(".litertlm", true) -> "LITERTLM"
+                    model.fileName.endsWith(".tflite", true) -> "TFLITE"
+                    else -> "ONNX"
+                }
+                FormatBadge(text = if (model.quantLabel.isNotBlank()) "$fmtBadge • ${model.quantLabel}" else fmtBadge)
+
+                TokenAccessPill(isGated = model.isGated)
+
+                if (isInstalled) {
+                    Surface(
+                        shape = CircleShape,
+                        color = ObsidianBg,
+                        border = BorderStroke(1.dp, OfflineDot.copy(alpha = 0.7f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.CheckCircle,
+                                contentDescription = null,
+                                tint = OfflineDot,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = if (slotInfo.isActive) "Active" else "Installed",
+                                style = MonoXs,
+                                color = OfflineDot
+                            )
+                        }
+                    }
+                }
+            }
+
             Text(
                 text = model.description,
                 style = MaterialTheme.typography.bodySmall,
@@ -462,35 +559,109 @@ private fun RecommendedModelCard(
                 color = Primary
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            if (!slotInfo?.verifyStatus.isNullOrBlank()) {
                 Text(
-                    text = "Saves as $targetLocalFileName",
+                    text = slotInfo.verifyStatus,
                     style = MonoXs,
-                    color = OnSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 8.dp)
+                    color = if (slotInfo.verifyStatus.startsWith("Valid")) OfflineDot else ErrorColor
                 )
+            }
 
-                PrismPrimaryButton(
-                    text = "Download",
-                    onClick = onDownload,
-                    enabled = !isDownloadBusy,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Download,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp)
+            if (isDownloadingThis) {
+                LinearProgressIndicator(
+                    progress = { downloadProgress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(CircleShape),
+                    color = VioletAccent,
+                    trackColor = SurfaceHighest
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "$downloadBytesLabel ($pct%)",
+                        style = MonoXs,
+                        color = OnSurfaceVariant
+                    )
+                    TextButton(
+                        onClick = onCancelDownload,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("Cancel", style = MaterialTheme.typography.labelSmall, color = ErrorColor)
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Slot: $targetLocalFileName",
+                        style = MonoXs,
+                        color = OnSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 6.dp)
+                    )
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isInstalled) {
+                            OutlinedButton(
+                                onClick = onVerify,
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, CardBorder),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.VerifiedUser,
+                                    contentDescription = "Verify",
+                                    tint = Primary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = " Verify",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = OnSurface
+                                )
+                            }
+                            IconButton(
+                                onClick = onDelete,
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = "Delete model",
+                                    tint = ErrorColor,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+
+                        PrismPrimaryButton(
+                            text = if (isInstalled) "Replace" else "Download",
+                            onClick = onDownload,
+                            enabled = !isDownloadBusy,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
                         )
                     }
-                )
+                }
             }
         }
     }
@@ -503,9 +674,13 @@ private fun HfRepoCard(
     isLoadingFiles: Boolean,
     filesError: String?,
     files: List<HfModelFile>?,
+    activeDownloadRepoFileKey: String?,
     isDownloadBusy: Boolean,
+    downloadProgress: Float,
+    downloadBytesLabel: String,
     onToggleExpand: () -> Unit,
-    onDownloadFile: (String) -> Unit
+    onDownloadFile: (String) -> Unit,
+    onCancelDownload: () -> Unit
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -525,33 +700,25 @@ private fun HfRepoCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = repo.id,
+                        style = MonoSm,
+                        color = OnSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = repo.id,
-                            style = MonoSm,
-                            color = OnSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                            text = "${formatDownloadCount(repo.downloads)} downloads",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = OnSurfaceVariant
                         )
-                        if (repo.isGated) {
-                            Icon(
-                                imageVector = Icons.Outlined.Lock,
-                                contentDescription = "Gated repo (requires token)",
-                                tint = Primary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
+                        TokenAccessPill(isGated = repo.isGated)
                     }
-                    Text(
-                        text = "${formatDownloadCount(repo.downloads)} downloads",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = OnSurfaceVariant
-                    )
                 }
 
                 Icon(
@@ -567,7 +734,7 @@ private fun HfRepoCard(
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp)
                         .padding(bottom = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     HorizontalDivider(color = CardBorder, thickness = 1.dp)
 
@@ -584,7 +751,7 @@ private fun HfRepoCard(
                                     color = Primary
                                 )
                                 Text(
-                                    text = "Listing .onnx / .tflite files…",
+                                    text = "Listing .litertlm / .onnx / .tflite files…",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = OnSurfaceVariant
                                 )
@@ -601,7 +768,7 @@ private fun HfRepoCard(
 
                         files.isNullOrEmpty() -> {
                             Text(
-                                text = "No .onnx or .tflite files found in this repo.",
+                                text = "No .litertlm, .onnx, or .tflite files found in this repo.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = OnSurfaceVariant
                             )
@@ -609,45 +776,88 @@ private fun HfRepoCard(
 
                         else -> {
                             files.forEach { file ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .padding(end = 10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(1.dp)
-                                    ) {
-                                        Text(
-                                            text = file.rfilename,
-                                            style = MonoXs,
-                                            color = OnSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = file.sizeBytes?.let { LocalModelRegistry.formatFileSize(it) }
-                                                ?: "Size unknown",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = OnSurfaceVariant
-                                        )
-                                    }
+                                val itemKey = "${repo.id}/${file.rfilename}"
+                                val isDownloadingThis = activeDownloadRepoFileKey == itemKey
+                                val pct = (downloadProgress * 100f).toInt().coerceIn(0, 100)
 
-                                    PrismPrimaryButton(
-                                        text = "Download",
-                                        onClick = { onDownloadFile(file.rfilename) },
-                                        enabled = !isDownloadBusy,
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Download,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(14.dp)
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Text(
+                                                text = file.rfilename,
+                                                style = MonoXs,
+                                                color = OnSurface,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                FormatBadge(text = detectFormatQuantBadge(file.rfilename))
+                                                Text(
+                                                    text = file.sizeBytes?.let { LocalModelRegistry.formatFileSize(it) }
+                                                        ?: "Size unknown",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = OnSurfaceVariant
+                                                )
+                                            }
+                                        }
+
+                                        if (!isDownloadingThis) {
+                                            PrismPrimaryButton(
+                                                text = "Download",
+                                                onClick = { onDownloadFile(file.rfilename) },
+                                                enabled = !isDownloadBusy,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.Download,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
                                             )
                                         }
-                                    )
+                                    }
+
+                                    if (isDownloadingThis) {
+                                        LinearProgressIndicator(
+                                            progress = { downloadProgress },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(5.dp)
+                                                .clip(CircleShape),
+                                            color = VioletAccent,
+                                            trackColor = SurfaceHighest
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "$downloadBytesLabel ($pct%)",
+                                                style = MonoXs,
+                                                color = OnSurfaceVariant
+                                            )
+                                            TextButton(
+                                                onClick = onCancelDownload,
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                            ) {
+                                                Text("Cancel", style = MaterialTheme.typography.labelSmall, color = ErrorColor)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -656,6 +866,58 @@ private fun HfRepoCard(
             }
         }
     }
+}
+
+@Composable
+private fun TokenAccessPill(isGated: Boolean) {
+    Surface(
+        shape = CircleShape,
+        color = ObsidianBg,
+        border = BorderStroke(1.dp, if (isGated) Primary.copy(alpha = 0.6f) else CardBorder)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            if (isGated) {
+                Icon(
+                    imageVector = Icons.Outlined.Lock,
+                    contentDescription = null,
+                    tint = Primary,
+                    modifier = Modifier.size(10.dp)
+                )
+            }
+            Text(
+                text = if (isGated) "Token Required" else "No Token",
+                style = MonoXs,
+                color = if (isGated) Primary else OnSurfaceVariant
+            )
+        }
+    }
+}
+
+private fun detectFormatQuantBadge(filename: String): String {
+    val lower = filename.lowercase(Locale.US)
+    val format = when {
+        lower.endsWith(".litertlm") -> "LITERTLM"
+        lower.endsWith(".tflite") -> "TFLITE"
+        else -> "ONNX"
+    }
+    val quant = when {
+        "q8" in lower -> "Q8"
+        "q4" in lower || "int4" in lower -> "INT4"
+        "fp16" in lower || "f16" in lower -> "FP16"
+        "fp32" in lower || "f32" in lower -> "FP32"
+        "int8" in lower -> "INT8"
+        else -> ""
+    }
+    return if (quant.isNotEmpty()) "$format • $quant" else format
+}
+
+private fun inferTargetSlot(filename: String, defaultSlotId: String): String {
+    val lower = filename.lowercase(Locale.US)
+    return if (lower.endsWith(".litertlm")) "prompt_llm" else defaultSlotId
 }
 
 private fun formatDownloadCount(count: Long): String = when {

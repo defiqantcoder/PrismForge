@@ -3,6 +3,6 @@
     <string name="app_name">PrismForge</string>
     <string name="offline_mode">Offline Mode</string>
     <string name="on_device">On-Device</string>
-    <string name="loopback_only">Loopback Only</string>
+    <string name="embedded_ai">Built-In AI</string>
     <string name="privacy_footer">All processing happens 100% locally on your device. No data leaves this phone.</string>
 </resources>

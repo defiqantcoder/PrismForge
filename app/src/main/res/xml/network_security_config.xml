@@ -1,11 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Block all cleartext traffic by default; PrismForge is strictly offline. -->
+    <!-- Block all cleartext HTTP traffic globally; embedded LLM and photo editing run 100% offline. -->
     <base-config cleartextTrafficPermitted="false" />
-
-    <!-- Allow cleartext HTTP exclusively to local loopback for PocketPal AI. -->
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">127.0.0.1</domain>
-        <domain includeSubdomains="false">localhost</domain>
-    </domain-config>
 </network-security-config>

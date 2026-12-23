@@ -23,6 +23,7 @@ import kotlin.coroutines.coroutineContext
 
 enum class HfFormatFilter(val label: String, val apiFilter: String?) {
     ALL("All", null),
+    LITERTLM("LLM (.litertlm)", "litertlm"),
     ONNX("ONNX", "onnx"),
     TFLITE("TFLite", "tflite")
 }
@@ -366,7 +367,7 @@ class HuggingFaceModelClient {
                 val filename = obj.optString("rfilename")
                 if (filename.isBlank()) continue
                 val lower = filename.lowercase()
-                if (!lower.endsWith(".onnx") && !lower.endsWith(".tflite")) continue
+                if (!lower.endsWith(".onnx") && !lower.endsWith(".tflite") && !lower.endsWith(".litertlm")) continue
 
                 val directSize = if (obj.has("size") && !obj.isNull("size")) obj.optLong("size", -1L) else -1L
                 val lfsSize = obj.optJSONObject("lfs")?.optLong("size", -1L) ?: -1L

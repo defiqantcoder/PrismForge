@@ -48,9 +48,9 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.height
 import com.prismforge.app.R
+import com.prismforge.app.model.EmbeddedLlmState
+import com.prismforge.app.model.EmbeddedLlmStatus
 import com.prismforge.app.model.LocalModelInfo
-import com.prismforge.app.model.PocketPalConnectionStatus
-import com.prismforge.app.model.PocketPalState
 import com.prismforge.app.pipeline.LocalModelRegistry
 import com.prismforge.app.ui.components.ConnectedStatusPill
 import com.prismforge.app.ui.components.ObsidianToggle
@@ -71,7 +71,7 @@ import com.prismforge.app.ui.theme.VioletAccent
 
 @Composable
 fun SettingsScreen(
-    pocketPalState: PocketPalState,
+    llmState: EmbeddedLlmState,
     localModels: List<LocalModelInfo>,
     modelImportFeedback: String?,
     gpuAccelerationEnabled: Boolean,
@@ -89,9 +89,7 @@ fun SettingsScreen(
     activeDownloadModelId: String?,
     lastModelError: String?,
     lastCrashLog: String?,
-    onEndpointChange: (String) -> Unit,
-    onTestConnection: () -> Unit,
-    onPreviewFallbackDialog: () -> Unit,
+    onBrowseLlmModels: () -> Unit,
     onSaveHfToken: (String) -> Unit,
     onVerifyHfToken: (String?) -> Unit,
     onClearHfToken: () -> Unit,
@@ -143,7 +141,7 @@ fun SettingsScreen(
             }
 
             StatusPill(
-                label = stringResource(R.string.loopback_only),
+                label = stringResource(R.string.embedded_ai),
                 modifier = Modifier.padding(end = 8.dp)
             )
         }
@@ -155,10 +153,10 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            // Section 1: PocketPal Local LLM Bridge
+            // Section 1: Built-In On-Device LLM (LiteRT-LM)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "PocketPal Local LLM Bridge",
+                    text = "Built-In Prompt AI (LiteRT-LM)",
                     style = MaterialTheme.typography.titleSmall,
                     color = OnSurfaceVariant
                 )
@@ -179,34 +177,34 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Local Server Endpoint",
+                                text = "Embedded Engine",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = OnSurface
                             )
-                            val connected = pocketPalState.status == PocketPalConnectionStatus.CONNECTED
-                            val statusText = when (pocketPalState.status) {
-                                PocketPalConnectionStatus.CONNECTED -> "Connected"
-                                PocketPalConnectionStatus.CHECKING -> "Checking…"
-                                PocketPalConnectionStatus.OFFLINE -> "Offline"
+                            val ready = llmState.status == EmbeddedLlmStatus.READY
+                            val statusText = when (llmState.status) {
+                                EmbeddedLlmStatus.READY -> "Ready (${llmState.backendLabel})"
+                                EmbeddedLlmStatus.LOADING -> "Loading…"
+                                EmbeddedLlmStatus.ERROR -> "Fallback"
+                                EmbeddedLlmStatus.NOT_INSTALLED -> "Heuristics Active"
                             }
-                            ConnectedStatusPill(label = statusText, isConnected = connected)
+                            ConnectedStatusPill(label = statusText, isConnected = ready)
                         }
 
-                        OutlinedTextField(
-                            value = pocketPalState.endpointUrl,
-                            onValueChange = onEndpointChange,
-                            singleLine = true,
-                            textStyle = MonoSm.copy(color = OnSurface),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = ObsidianBg,
-                                unfocusedContainerColor = ObsidianBg,
-                                focusedBorderColor = VioletAccent,
-                                unfocusedBorderColor = CardBorder,
-                                focusedTextColor = OnSurface,
-                                unfocusedTextColor = OnSurface
-                            ),
-                            modifier = Modifier.fillMaxWidth()
+                        Text(
+                            text = llmState.activeModelName,
+                            style = MonoSm,
+                            color = OnSurface
+                        )
+
+                        Text(
+                            text = if (llmState.modelInstalled) {
+                                "Runs 100% locally inside PrismForge with zero external apps or servers required."
+                            } else {
+                                "Prompts work immediately using offline heuristics. Download Qwen3 0.6B (~610 MB, no token required) for full on-device LLM editing."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = OnSurfaceVariant
                         )
 
                         Row(
@@ -215,43 +213,23 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = pocketPalState.activeModelName,
+                                text = "Last response: ${llmState.lastLatencyLabel}",
                                 style = MonoSm,
-                                color = OnSurfaceVariant,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 8.dp)
+                                color = OnSurfaceVariant
                             )
-                            OutlinedButton(
-                                onClick = onTestConnection,
-                                shape = CircleShape,
-                                border = BorderStroke(1.dp, CardBorder),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = "Test Connection",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = OnSurface
-                                )
-                            }
+                            PrismPrimaryButton(
+                                text = if (llmState.modelInstalled) "Manage LLM" else "Download LLM",
+                                onClick = onBrowseLlmModels,
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                            )
                         }
 
-                        if (!pocketPalState.lastError.isNullOrBlank()) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = pocketPalState.lastError,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = ErrorColor,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(onClick = onPreviewFallbackDialog) {
-                                    Text("Fallback UI", color = Primary)
-                                }
-                            }
+                        if (!llmState.lastError.isNullOrBlank()) {
+                            Text(
+                                text = llmState.lastError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ErrorColor
+                            )
                         }
                     }
                 }
@@ -397,10 +375,10 @@ fun SettingsScreen(
                 }
             }
 
-            // Section 3: On-Device Vision Models
+            // Section 3: On-Device AI & Vision Models
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "On-Device Vision Models (ONNX / LiteRT)",
+                    text = "On-Device AI & Vision Models (LiteRT-LM / ONNX / LiteRT)",
                     style = MaterialTheme.typography.titleSmall,
                     color = OnSurfaceVariant
                 )

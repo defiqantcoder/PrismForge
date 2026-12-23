@@ -15,12 +15,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -30,13 +28,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.prismforge.app.model.ProcessingState
-import com.prismforge.app.ui.components.PrismPrimaryButton
 import com.prismforge.app.ui.theme.CardBorder
 import com.prismforge.app.ui.theme.CardSurface
-import com.prismforge.app.ui.theme.ErrorColor
 import com.prismforge.app.ui.theme.MonoSm
 import com.prismforge.app.ui.theme.OnSurface
 import com.prismforge.app.ui.theme.OnSurfaceVariant
@@ -137,92 +131,6 @@ fun TiledProcessingOverlay(
                             color = OnSurface
                         )
                     }
-                }
-            }
-        }
-    }
-}
-
-/**
- * Clean fallback dialog shown when PocketPal AI (127.0.0.1:8080) is unreachable.
- */
-@Composable
-fun PocketPalFallbackDialog(
-    endpointUrl: String,
-    errorMessage: String?,
-    onUseOpenCvPreset: () -> Unit,
-    onLaunchPocketPal: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            shape = RoundedCornerShape(20.dp),
-            color = CardSurface,
-            border = BorderStroke(1.dp, CardBorder)
-        ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.CloudOff,
-                        contentDescription = null,
-                        tint = ErrorColor,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Text(
-                        text = "PocketPal Local LLM Offline",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = OnSurface
-                    )
-                }
-
-                Text(
-                    text = errorMessage
-                        ?: "Could not reach local server at ${endpointUrl.removePrefix("http://").substringBefore("/")}. Continue offline with OpenCV CLAHE auto-enhance and manual sliders.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = OnSurfaceVariant
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onUseOpenCvPreset,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp),
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, CardBorder),
-                        contentPadding = PaddingValues(horizontal = 12.dp)
-                    ) {
-                        Text(
-                            text = "Use OpenCV Preset",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = OnSurface,
-                            maxLines = 1
-                        )
-                    }
-
-                    PrismPrimaryButton(
-                        text = "Launch PocketPal",
-                        onClick = onLaunchPocketPal,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp)
-                    )
                 }
             }
         }

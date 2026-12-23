@@ -11,9 +11,15 @@ class LocalModelRegistryTest {
     @Test
     fun `supported models declare unique ids and valid extensions`() {
         val models = LocalModelRegistry.supportedModels
-        assertEquals(4, models.size)
+        assertEquals(5, models.size)
         assertEquals(models.size, models.map { it.id }.toSet().size)
-        assertTrue(models.all { it.fileName.endsWith(".onnx") || it.fileName.endsWith(".tflite") })
+        assertTrue(
+            models.all {
+                it.fileName.endsWith(".onnx") ||
+                    it.fileName.endsWith(".tflite") ||
+                    it.fileName.endsWith(".litertlm")
+            }
+        )
     }
 
     @Test
@@ -39,10 +45,10 @@ class LocalModelRegistryTest {
     }
 
     @Test
-    fun `recommendedModels catalog contains all 7 verified entries with descriptions and valid URLs`() {
+    fun `recommendedModels catalog contains all 9 verified entries with descriptions and valid URLs`() {
         val validSlotIds = LocalModelRegistry.supportedModels.map { it.id }.toSet()
         val catalog = LocalModelRegistry.recommendedModels
-        assertEquals(7, catalog.size)
+        assertEquals(9, catalog.size)
 
         catalog.forEach { item ->
             assertTrue("Unknown slot ${item.targetSlotId}", item.targetSlotId in validSlotIds)
@@ -54,6 +60,10 @@ class LocalModelRegistryTest {
                 HuggingFaceModelClient.buildResolveUrl(item.repoId, item.fileName)
             )
         }
+
+        val llmEntries = catalog.filter { it.targetSlotId == "prompt_llm" }
+        assertEquals(2, llmEntries.size)
+        assertTrue(llmEntries.all { !it.isGated && it.fileName.endsWith(".litertlm") })
     }
 
     @Test
@@ -105,6 +115,29 @@ class LocalModelRegistryTest {
                 writeBytes(bytes)
             }
             assertTrue(LocalModelRegistry.validateModelHeader(tooSmallTflite, "zero_dce.tflite") != null)
+
+            // Too-small .litertlm file (1 MB < 10 MB minimum)
+            val tooSmallLlm = java.io.File(tempDir, "tiny.litertlm").apply {
+                writeBytes(ByteArray(1 * 1024 * 1024))
+            }
+            assertTrue(LocalModelRegistry.validateModelHeader(tooSmallLlm, "prompt_llm.litertlm") != null)
+
+            // HTML error page disguised as .litertlm (>= 10 MB)
+            val htmlLlm = java.io.File(tempDir, "html.litertlm").apply {
+                val bytes = ByteArray(10 * 1024 * 1024 + 64)
+                "<!DOCTYPE html><html>error</html>".toByteArray().copyInto(bytes, 0)
+                writeBytes(bytes)
+            }
+            assertTrue(LocalModelRegistry.validateModelHeader(htmlLlm, "prompt_llm.litertlm") != null)
+
+            // Binary .litertlm file >= 10 MB passes validation
+            val validLlm = java.io.File(tempDir, "valid.litertlm").apply {
+                val bytes = ByteArray(10 * 1024 * 1024 + 64)
+                bytes[0] = 'L'.code.toByte()
+                bytes[1] = 'I'.code.toByte()
+                writeBytes(bytes)
+            }
+            assertEquals(null, LocalModelRegistry.validateModelHeader(validLlm, "prompt_llm.litertlm"))
         } finally {
             tempDir.deleteRecursively()
         }
