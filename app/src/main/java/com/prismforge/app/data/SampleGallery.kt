@@ -94,25 +94,32 @@ object SampleGallery {
 
     val defaultLocalModels: List<LocalModelInfo> = listOf(
         LocalModelInfo(
+            id = "prompt_llm",
+            name = "Built-In Prompt AI (LLM)",
+            metaLine = "~328 MB • LiteRT-LM • prompt_llm.litertlm",
+            statusLabel = "Fallback active • Not downloaded",
+            isReady = false
+        ),
+        LocalModelInfo(
             id = "zero_dce",
             name = "Zero-DCE (Low-Light)",
-            metaLine = "12.4 MB • LiteRT",
-            statusLabel = "Scaffolded",
-            isReady = true
+            metaLine = "12.4 MB • LiteRT • zero_dce.tflite",
+            statusLabel = "Fallback active • Not downloaded",
+            isReady = false
         ),
         LocalModelInfo(
             id = "nafnet",
             name = "NAFNet (Denoise)",
-            metaLine = "28.1 MB • ONNX",
-            statusLabel = "Scaffolded",
-            isReady = true
+            metaLine = "28.1 MB • ONNX • nafnet_denoise.onnx",
+            statusLabel = "Fallback active • Not downloaded",
+            isReady = false
         ),
         LocalModelInfo(
             id = "realesrgan_fast",
             name = "Real-ESRGAN Fast (2x)",
-            metaLine = "16.8 MB • ONNX",
-            statusLabel = "Scaffolded",
-            isReady = true
+            metaLine = "16.8 MB • ONNX • realesrgan_fast_x2.onnx",
+            statusLabel = "Fallback active • Not downloaded",
+            isReady = false
         )
     )
 

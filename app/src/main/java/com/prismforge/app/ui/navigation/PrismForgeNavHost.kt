@@ -144,6 +144,7 @@ fun PrismForgeNavHost(
                         onSelectSnapshot = viewModel::selectSnapshot,
                         onPromptChange = viewModel::updatePromptDraft,
                         onApplyPrompt = { prompt -> viewModel.submitAiPrompt(prompt) },
+                        onDownloadLlm = { viewModel.openHfBrowserForSlot("prompt_llm") },
                         onDismissModelError = viewModel::dismissModelError
                     )
                 } else {

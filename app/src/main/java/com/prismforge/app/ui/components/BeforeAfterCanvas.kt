@@ -9,7 +9,6 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -101,7 +100,6 @@ fun BeforeAfterCanvas(
     var scale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     var holdingBefore by remember { mutableStateOf(false) }
-    var handleDragX by remember { mutableFloatStateOf(0f) }
 
     val clampedSplit = splitPosition.coerceIn(0.05f, 0.95f)
     val latestSplit by rememberUpdatedState(clampedSplit)
@@ -151,8 +149,11 @@ fun BeforeAfterCanvas(
                     val startPos = down.position
                     val startDividerX = latestWidth * latestSplit
                     var mode = when {
+                        latestCompare && abs(startPos.x - startDividerX) <= dividerGrabRadiusPx -> {
+                            // Grabbing near the divider enters SPLIT immediately with zero touch-slop wait.
+                            GestureMode.SPLIT
+                        }
                         !latestCompare && scale > 1.01f -> GestureMode.PAN
-                        latestCompare && scale > 1.01f && abs(startPos.x - startDividerX) <= dividerGrabRadiusPx -> GestureMode.SPLIT
                         scale > 1.01f -> GestureMode.PAN
                         else -> GestureMode.UNDECIDED
                     }
@@ -272,26 +273,13 @@ fun BeforeAfterCanvas(
         // Split handle & divider line
         if (compareEnabled && originalBitmap != null && !showOnlyBefore) {
             val lineX = (containerWidthPx * clampedSplit).roundToInt()
-            // Dedicated 48.dp hit-zone centered on the divider takes priority over scroll/canvas gestures
+            // Visual 48.dp handle centered on the divider; touch handling lives on the stationary
+            // parent Box so shifting this Box's offset never creates drag feedback jitter.
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
                     .offset { IntOffset(lineX - (touchTargetWidthPx / 2f).roundToInt(), 0) }
-                    .width(48.dp)
-                    .pointerInput(Unit) {
-                        detectHorizontalDragGestures(
-                            onDragStart = {
-                                handleDragX = latestWidth * latestSplit
-                            },
-                            onHorizontalDrag = { change, dragAmount ->
-                                change.consume()
-                                val minX = latestWidth * 0.05f
-                                val maxX = latestWidth * 0.95f
-                                handleDragX = (handleDragX + dragAmount).coerceIn(minX, maxX)
-                                latestOnSplitChange((handleDragX / latestWidth.toFloat()).coerceIn(0.05f, 0.95f))
-                            }
-                        )
-                    },
+                    .width(48.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Box(

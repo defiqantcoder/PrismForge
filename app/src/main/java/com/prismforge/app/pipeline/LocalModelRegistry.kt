@@ -73,11 +73,11 @@ object LocalModelRegistry {
             name = "Built-In Prompt AI (LLM)",
             fileName = "prompt_llm.litertlm",
             runtime = "LiteRT-LM",
-            approxSizeLabel = "~610 MB",
+            approxSizeLabel = "~328 MB",
             defaultHfQuery = "litertlm",
             defaultHfFilter = HfFormatFilter.LITERTLM,
             recommendedRepoId = "litert-community/Qwen3-0.6B",
-            recommendedFileName = "Qwen3-0.6B.litertlm"
+            recommendedFileName = "Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm"
         ),
         ModelSpec(
             id = "zero_dce",
@@ -131,14 +131,14 @@ object LocalModelRegistry {
             targetSlotId = "prompt_llm",
             slotBadge = "LLM",
             repoId = "litert-community/Qwen3-0.6B",
-            fileName = "Qwen3-0.6B.litertlm",
-            downloadUrl = "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B.litertlm?download=true",
-            sizeHint = "~610 MB",
+            fileName = "Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm",
+            downloadUrl = "https://huggingface.co/litert-community/Qwen3-0.6B/resolve/main/Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm?download=true",
+            sizeHint = "~328 MB",
             runtimeLabel = "LiteRT-LM",
             tileHint = "GPU/CPU • thinking off",
             description = "Fast, lightweight on-device LLM that converts plain-language photo edit prompts into exact adjustment sliders completely offline.",
             isGated = false,
-            quantLabel = "INT4 / Dynamic"
+            quantLabel = "INT4 • GPU Ops"
         ),
         RecommendedModel(
             displayName = "Qwen2.5 1.5B Instruct (High-Accuracy Prompt AI)",

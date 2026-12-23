@@ -8,7 +8,7 @@ require_security_review = true
 extra_instructions = """
 You are reviewing PrismForge, a 100% offline, privacy-first Android photo enhancement app (Kotlin + Jetpack Compose + Material 3).
 Prioritize checking for:
-1. 100% Offline Privacy: Flag any accidental cloud SDKs, Firebase, analytics, telemetry, content-moderation/NSFW filters, or non-loopback network requests. Only http://127.0.0.1 / localhost is permitted for optional PocketPal AI integration, and network_security_config.xml must block all other cleartext traffic.
+1. 100% Offline Privacy: Flag any accidental cloud SDKs, Firebase, analytics, telemetry, content-moderation/NSFW filters, or unapproved external network requests. Photo editing and the embedded LiteRT-LM engine run 100% offline; network_security_config.xml must block all cleartext HTTP globally, and HTTPS calls are permitted only in opt-in Settings Hugging Face downloads.
 2. Memory Safety for Large Media & Inference Buffers: Flag full-resolution Bitmap decoding on the main thread, missing inSampleSize downscaling for UI previews, unrecycled intermediate Bitmaps, or untiled ONNX Runtime / LiteRT / OpenCV buffers that could cause Vulkan/GPU OOM crashes on 4000x3000+ photos.
 3. EXIF Stripping Defaults: Verify that GPS coordinates, camera serial numbers, lens info, and timestamps remain stripped by default on export via AndroidX ExifInterface.
 4. Jetpack Compose Recomposition Performance: Flag unstable state passed into composables, missing @Immutable annotations on UI/edit state models, missing stable keys in LazyRow/LazyVerticalGrid, or heavy image/histogram work running directly inside composable bodies.

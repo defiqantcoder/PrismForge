@@ -504,14 +504,14 @@ internal fun AutoEnhancePanel(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     EnhanceFeatureCard(
-                        valueText = "+40",
+                        valueText = EditParams.formatSigned(params.shadows),
                         label = "Shadow\nRecovery",
                         checked = toggles.shadowRecovery,
                         onToggle = { onToggleFeature("shadow") },
                         modifier = Modifier.weight(1f)
                     )
                     EnhanceFeatureCard(
-                        valueText = "+15",
+                        valueText = "+${params.dehaze}",
                         label = "Dehaze",
                         checked = toggles.dehaze,
                         onToggle = { onToggleFeature("dehaze") },
@@ -520,14 +520,14 @@ internal fun AutoEnhancePanel(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     EnhanceFeatureCard(
-                        valueText = "+22",
+                        valueText = EditParams.formatSigned(params.vibrance),
                         label = "Color Pop",
                         checked = toggles.colorPop,
                         onToggle = { onToggleFeature("color") },
                         modifier = Modifier.weight(1f)
                     )
                     EnhanceFeatureCard(
-                        valueText = "+12",
+                        valueText = "+${params.denoise}",
                         label = "Denoise",
                         checked = toggles.denoise,
                         onToggle = { onToggleFeature("denoise") },
@@ -543,28 +543,28 @@ internal fun AutoEnhancePanel(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 EnhanceFeatureCard(
-                    valueText = "+40",
+                    valueText = EditParams.formatSigned(params.shadows),
                     label = "Shadow\nRecovery",
                     checked = toggles.shadowRecovery,
                     onToggle = { onToggleFeature("shadow") },
                     modifier = Modifier.width(126.dp)
                 )
                 EnhanceFeatureCard(
-                    valueText = "+15",
+                    valueText = "+${params.dehaze}",
                     label = "Dehaze",
                     checked = toggles.dehaze,
                     onToggle = { onToggleFeature("dehaze") },
                     modifier = Modifier.width(116.dp)
                 )
                 EnhanceFeatureCard(
-                    valueText = "+22",
+                    valueText = EditParams.formatSigned(params.vibrance),
                     label = "Color Pop",
                     checked = toggles.colorPop,
                     onToggle = { onToggleFeature("color") },
                     modifier = Modifier.width(116.dp)
                 )
                 EnhanceFeatureCard(
-                    valueText = "+12",
+                    valueText = "+${params.denoise}",
                     label = "Denoise",
                     checked = toggles.denoise,
                     onToggle = { onToggleFeature("denoise") },

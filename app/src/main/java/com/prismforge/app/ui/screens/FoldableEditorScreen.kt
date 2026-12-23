@@ -86,6 +86,7 @@ fun FoldableEditorScreen(
     onSelectSnapshot: (EditSnapshot) -> Unit,
     onPromptChange: (String) -> Unit,
     onApplyPrompt: (String) -> Unit,
+    onDownloadLlm: () -> Unit = {},
     onDismissModelError: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -436,11 +437,31 @@ fun FoldableEditorScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = "${uiState.llmState.backendLabel} • ${uiState.llmState.lastLatencyLabel}",
-                                    style = MonoXs,
-                                    color = OnSurfaceVariant
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "${uiState.llmState.backendLabel} • ${uiState.llmState.lastLatencyLabel}",
+                                        style = MonoXs,
+                                        color = OnSurfaceVariant
+                                    )
+                                    if (!uiState.llmState.modelInstalled) {
+                                        Surface(
+                                            onClick = onDownloadLlm,
+                                            shape = CircleShape,
+                                            color = CardSurface,
+                                            border = BorderStroke(1.dp, VioletAccent.copy(alpha = 0.7f))
+                                        ) {
+                                            Text(
+                                                text = "Download LLM",
+                                                style = MonoXs,
+                                                color = Primary,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 PrismPrimaryButton(
                                     text = "Apply",
                                     onClick = { onApplyPrompt(uiState.promptDraft) },

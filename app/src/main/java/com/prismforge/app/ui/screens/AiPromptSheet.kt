@@ -137,7 +137,7 @@ fun AiPromptSheet(
                                 color = OnSurface
                             )
                             Text(
-                                text = "Download Qwen3 0.6B (~610 MB, no token needed) for full on-device LLM understanding.",
+                                text = "Download Qwen3 0.6B (~328 MB INT4, no token needed) for full on-device LLM understanding.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = OnSurfaceVariant
                             )

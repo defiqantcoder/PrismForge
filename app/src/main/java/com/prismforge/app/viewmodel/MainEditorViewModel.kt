@@ -161,7 +161,8 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         onTelemetry = { telemetry -> applyEnhanceTelemetry(telemetry) }
     )
     private var fullResUpscaled: Bitmap? = null
-    private var upscaledParams: EditParams? = null
+    private var upscaledFromOriginal: Boolean = false
+    private var interactivePreviewBase: Bitmap? = null
     private val undoStack = ArrayDeque<EditParams>()
     private val redoStack = ArrayDeque<EditParams>()
 
@@ -220,6 +221,9 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                         gpuAccelerationEnabled = prefs.gpuAccelerationEnabled,
                         tiledInferenceEnabled = prefs.tiledInferenceEnabled,
                         previewUnfoldedLayout = prefs.previewUnfoldedLayout,
+                        activeEngineStatus = state.activeEngineStatus.copy(
+                            hardwareLabel = if (prefs.gpuAccelerationEnabled) "GPU" else "CPU"
+                        ),
                         exportSettings = state.exportSettings.copy(
                             format = prefs.lastExportFormat,
                             quality = prefs.lastExportQuality,
@@ -266,20 +270,23 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
 
             activePhotoId = photoId
             fullResUpscaled = null
-            upscaledParams = null
-            historyStore.upsertRecentPhoto(
-                PersistedPhotoRecord(
-                    id = photoId,
-                    fileName = metadata.fileName,
-                    uriString = uri.toString(),
-                    width = metadata.width,
-                    height = metadata.height,
-                    formatBadge = newGalleryItem.formatBadge,
-                    exifSummary = metadata.exifSummary,
-                    lastEditedEpochMs = System.currentTimeMillis(),
-                    megapixels = mp
+            upscaledFromOriginal = false
+            interactivePreviewBase = bitmap?.let { capBitmapEdge(it, INTERACTIVE_PREVIEW_EDGE_PX) }
+            withContext(Dispatchers.IO) {
+                historyStore.upsertRecentPhoto(
+                    PersistedPhotoRecord(
+                        id = photoId,
+                        fileName = metadata.fileName,
+                        uriString = uri.toString(),
+                        width = metadata.width,
+                        height = metadata.height,
+                        formatBadge = newGalleryItem.formatBadge,
+                        exifSummary = metadata.exifSummary,
+                        lastEditedEpochMs = System.currentTimeMillis(),
+                        megapixels = mp
+                    )
                 )
-            )
+            }
 
             // Match default ON autoEnhanceToggles so imported photos immediately show BEFORE/AFTER contrast.
             val initialParams = EditParams.AutoEnhancePreset
@@ -316,7 +323,9 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
 
             // Handle revoked or deleted persisted URI gracefully without crashing.
             if (bitmap == null && photo.uri != null) {
-                historyStore.removeRecentPhoto(photo.id)
+                withContext(Dispatchers.IO) {
+                    historyStore.removeRecentPhoto(photo.id)
+                }
                 val fallbackSample = SampleGallery.items.first()
                 _uiState.update { state ->
                     state.copy(
@@ -330,7 +339,8 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
 
             activePhotoId = photo.id
             fullResUpscaled = null
-            upscaledParams = null
+            upscaledFromOriginal = false
+            interactivePreviewBase = bitmap?.let { capBitmapEdge(it, INTERACTIVE_PREVIEW_EDGE_PX) }
             val metadata = PhotoMetadata(
                 fileName = photo.fileName,
                 width = photo.width,
@@ -339,7 +349,9 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 formatLabel = photo.formatBadge
             )
 
-            val savedStack = historyStore.loadSnapshotStack(photo.id)
+            val savedStack = withContext(Dispatchers.IO) {
+                historyStore.loadSnapshotStack(photo.id)
+            }
             val initialParams = if (savedStack != null) {
                 val activeSnap = savedStack.snapshots.firstOrNull { it.id == savedStack.activeSnapshotId }
                     ?: savedStack.snapshots.first()
@@ -494,11 +506,12 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
     fun applyAutoEnhancePreset() {
         val current = _uiState.value.editParams
         val toggles = _uiState.value.autoEnhanceToggles
-        val preset = EditParams.AutoEnhancePreset.copy(
-            shadows = if (toggles.shadowRecovery) 40 else 0,
-            dehaze = if (toggles.dehaze) 15 else 0,
-            vibrance = if (toggles.colorPop) 22 else 0,
-            denoise = if (toggles.denoise) 18 else 0
+        val base = EditParams.AutoEnhancePreset
+        val preset = base.copy(
+            shadows = if (toggles.shadowRecovery) base.shadows else 0,
+            dehaze = if (toggles.dehaze) base.dehaze else 0,
+            vibrance = if (toggles.colorPop) base.vibrance else 0,
+            denoise = if (toggles.denoise) base.denoise else 0
         )
         pushUndo(current)
         addSnapshot(
@@ -511,7 +524,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 editParams = preset,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
-                promptStatusMessage = "Applied offline OpenCV preset"
+                promptStatusMessage = "Applied offline CIELAB preset"
             )
         }
         _uiState.value.originalPreview?.let { recomputePreviewAndHistogram(it, preset) }
@@ -519,6 +532,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
 
     fun toggleAutoFeature(feature: String) {
         val previousParams = _uiState.value.editParams
+        val base = EditParams.AutoEnhancePreset
         pushUndo(previousParams)
         _uiState.update { state ->
             val current = state.autoEnhanceToggles
@@ -530,10 +544,10 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 else -> current
             }
             val nextParams = state.editParams.copy(
-                shadows = if (feature == "shadow") (if (updated.shadowRecovery) 40 else 0) else state.editParams.shadows,
-                dehaze = if (feature == "dehaze") (if (updated.dehaze) 15 else 0) else state.editParams.dehaze,
-                vibrance = if (feature == "color") (if (updated.colorPop) 22 else 0) else state.editParams.vibrance,
-                denoise = if (feature == "denoise") (if (updated.denoise) 18 else 0) else state.editParams.denoise
+                shadows = if (feature == "shadow") (if (updated.shadowRecovery) base.shadows else 0) else state.editParams.shadows,
+                dehaze = if (feature == "dehaze") (if (updated.dehaze) base.dehaze else 0) else state.editParams.dehaze,
+                vibrance = if (feature == "color") (if (updated.colorPop) base.vibrance else 0) else state.editParams.vibrance,
+                denoise = if (feature == "denoise") (if (updated.denoise) base.denoise else 0) else state.editParams.denoise
             )
             state.copy(
                 autoEnhanceToggles = updated,
@@ -694,7 +708,8 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
 
     fun runUpscaleProcessing(onFinished: () -> Unit = {}) {
         val engine = _uiState.value.selectedUpscaleEngine
-        val sourceBitmap = _uiState.value.adjustedPreview ?: _uiState.value.originalPreview ?: return
+        // Upscale from ungraded originalPreview so export can apply colorEnhancer once without double-grading.
+        val sourceBitmap = _uiState.value.originalPreview ?: return
         val dims = _uiState.value.metadata.dimensionsLabel
         val upscaler = OnnxTiledUpscaler(
             context = getApplication(),
@@ -704,10 +719,11 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         )
         val usingNativeWeights = upscaler.hasInstalledWeights()
 
-        // Cap preview output edge so 4x tiled processing stays memory-safe on UI thread.
+        // Allow real 2x (~2560px) and 4x (~5120px) tiled output; preview stays capped at MAX_PREVIEW_EDGE_PX.
         val effectiveScale = when {
             engine.scaleFactor == 1 -> 1
-            sourceBitmap.width * engine.scaleFactor > 2200 || sourceBitmap.height * engine.scaleFactor > 2200 -> 1
+            sourceBitmap.width * engine.scaleFactor > MAX_UPSCALE_EDGE_PX ||
+                sourceBitmap.height * engine.scaleFactor > MAX_UPSCALE_EDGE_PX -> 1
             else -> engine.scaleFactor
         }
 
@@ -791,26 +807,27 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 recordModelFallbackError(err)
             }
 
-            // Keep preview capped to <= 1280px; keep full-res upscaled copy separately for export.
+            // Keep full-res upscaled copy separately for export; preview stays capped at <= 1280px.
             val prev = _uiState.value.editParams
             val boosted = prev.copy(
                 clarity = (prev.clarity + 6).coerceAtMost(100),
                 sharpen = (prev.sharpen + 18).coerceAtMost(100)
             )
-            val previewCopy = capBitmapEdge(tiledResult, MAX_PREVIEW_EDGE_PX)
-            if (tiledResult !== previewCopy) {
-                fullResUpscaled = tiledResult
-                upscaledParams = boosted
-            } else {
-                fullResUpscaled = null
-                upscaledParams = null
+            fullResUpscaled = tiledResult
+            upscaledFromOriginal = true
+            val previewBase = capBitmapEdge(tiledResult, MAX_PREVIEW_EDGE_PX)
+            val previewCopy = withContext(Dispatchers.Default) {
+                runFullPreviewPass(previewBase, boosted, updateDuration = true)
+            }
+            if (previewBase !== tiledResult && previewBase !== previewCopy) {
+                previewBase.recycle()
             }
             val elapsedMs = System.currentTimeMillis() - startMs
             val histogram = ImagePreviewPipeline.computeHistogram(previewCopy)
             pushUndo(prev)
             addSnapshot(
                 title = "Upscale: ${engine.title}",
-                subtitle = "$dims • ${engine.scaleFactor}x ($backendLabel, ${tiles.size} tiles)",
+                subtitle = "$dims • ${effectiveScale}x ($backendLabel, ${tiles.size} tiles)",
                 params = boosted
             )
 
@@ -991,7 +1008,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 return@launch
             }
 
-            val rendered = if (usingUpscaled && state.editParams == upscaledParams) {
+            val rendered = if (usingUpscaled && !upscaledFromOriginal) {
                 baseBitmap
             } else {
                 withContext(Dispatchers.Default) {
@@ -1049,7 +1066,14 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
     // --- Settings ---
 
     fun toggleGpuAcceleration(enabled: Boolean) {
-        _uiState.update { it.copy(gpuAccelerationEnabled = enabled) }
+        _uiState.update {
+            it.copy(
+                gpuAccelerationEnabled = enabled,
+                activeEngineStatus = it.activeEngineStatus.copy(
+                    hardwareLabel = if (enabled) "GPU" else "CPU"
+                )
+            )
+        }
         viewModelScope.launch { preferencesRepository.setGpuAccelerationEnabled(enabled) }
     }
 
@@ -1591,18 +1615,19 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         settledPreviewJob?.cancel()
 
         if (isInteractive) {
-            // Fast, responsive slider drag path: 72ms debounce + 960px cap.
-            // If the previous CIELAB pass took > 120ms, show an instant ColorMatrix preview first
-            // and schedule the full CIELAB/model pass once dragging settles.
+            // Fast, truly non-blocking slider drag path: 72ms debounce + cached 960px base.
+            // Never waits on previewMutex for the fast ColorMatrix preview so dragging stays instant
+            // even while a prior CIELAB/NAFNet pass finishes.
             val useFastColorMatrixFirst = lastCielabDurationMs > 120L
             previewJob = viewModelScope.launch {
                 delay(72L)
-                val dragInput = capBitmapEdge(original, INTERACTIVE_PREVIEW_EDGE_PX)
+                val dragInput = interactivePreviewBase?.takeIf { !it.isRecycled }
+                    ?: capBitmapEdge(original, INTERACTIVE_PREVIEW_EDGE_PX).also {
+                        interactivePreviewBase = it
+                    }
                 val rendered = if (useFastColorMatrixFirst) {
                     withContext(Dispatchers.Default) {
-                        previewMutex.withLock {
-                            fallbackMatrixEnhancer.enhance(dragInput, params)
-                        }
+                        fallbackMatrixEnhancer.enhance(dragInput, params)
                     }
                 } else {
                     runFullPreviewPass(dragInput, params, updateDuration = true)
@@ -1726,12 +1751,14 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         onnxSessionCache.close()
         zeroDceRunner.close()
         fullResUpscaled = null
-        upscaledParams = null
+        upscaledFromOriginal = false
+        interactivePreviewBase = null
         super.onCleared()
     }
 
     companion object {
         const val INTERACTIVE_PREVIEW_EDGE_PX = 960
         const val MAX_PREVIEW_EDGE_PX = 1280
+        const val MAX_UPSCALE_EDGE_PX = 5120
     }
 }

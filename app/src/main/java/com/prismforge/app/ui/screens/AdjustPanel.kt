@@ -66,7 +66,7 @@ fun AdjustPanel(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                AdjustSubTab.entries.forEach { tab ->
+                AdjustSubTab.entries.filter { it != AdjustSubTab.OPTICS }.forEach { tab ->
                     val selected = tab == activeSubTab
                     Column(
                         modifier = Modifier

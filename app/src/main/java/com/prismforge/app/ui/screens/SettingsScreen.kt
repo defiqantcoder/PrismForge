@@ -201,7 +201,7 @@ fun SettingsScreen(
                             text = if (llmState.modelInstalled) {
                                 "Runs 100% locally inside PrismForge with zero external apps or servers required."
                             } else {
-                                "Prompts work immediately using offline heuristics. Download Qwen3 0.6B (~610 MB, no token required) for full on-device LLM editing."
+                                "Prompts work immediately using offline heuristics. Download Qwen3 0.6B (~328 MB INT4, no token required) for full on-device LLM editing."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = OnSurfaceVariant

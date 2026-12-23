@@ -113,7 +113,7 @@ data class AutoEnhanceToggles(
     val shadowRecovery: Boolean = true,
     val dehaze: Boolean = true,
     val colorPop: Boolean = true,
-    val denoise: Boolean = false
+    val denoise: Boolean = true
 )
 
 @Immutable

@@ -474,7 +474,7 @@ class CielabClaheEnhancer(
             )
         )
 
-        return if (params.vignette != 0) {
+        var current = if (params.vignette != 0) {
             val withVignette = ImagePreviewPipeline.applyParams(
                 denoised,
                 EditParams(vignette = params.vignette)
@@ -483,6 +483,53 @@ class CielabClaheEnhancer(
             withVignette
         } else {
             denoised
+        }
+
+        if (params.sharpen > 0) {
+            val sharpened = TiledSharpenUpscaler.applyUnsharpMask(
+                current,
+                (params.sharpen / 100f) * 0.85f
+            )
+            if (sharpened !== current) current.recycle()
+            current = sharpened
+        }
+
+        if (params.grain > 0) {
+            val grained = applyLuminanceGrain(current, params.grain)
+            if (grained !== current) current.recycle()
+            current = grained
+        }
+
+        return current
+    }
+
+    /**
+     * Applies subtle, deterministic luminance film grain so previews stay stable across frames.
+     */
+    private fun applyLuminanceGrain(source: Bitmap, grainAmount: Int): Bitmap {
+        val w = source.width
+        val h = source.height
+        val count = w * h
+        val px = IntArray(count)
+        source.getPixels(px, 0, w, 0, 0, w, h)
+        val strength = (grainAmount / 100f) * 26f
+
+        for (i in 0 until count) {
+            // Fast deterministic integer hash (LCG/xor-shift) mapped to [-1f, 1f]
+            var hash = (i + 1) * 374761393
+            hash = (hash xor (hash ushr 13)) * 1274126177
+            hash = hash xor (hash ushr 16)
+            val noise = (((hash and 0xFFFF) / 32767.5f) - 1f) * strength
+
+            val c = px[i]
+            val r = (((c ushr 16) and 0xFF) + noise).roundToInt().coerceIn(0, 255)
+            val g = (((c ushr 8) and 0xFF) + noise).roundToInt().coerceIn(0, 255)
+            val b = ((c and 0xFF) + noise).roundToInt().coerceIn(0, 255)
+            px[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            setPixels(px, 0, w, 0, 0, w, h)
         }
     }
 

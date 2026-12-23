@@ -87,8 +87,16 @@ class OnnxNafnetDenoiser(
 
             specs.forEach { spec ->
                 val crop = Bitmap.createBitmap(source, spec.left, spec.top, spec.width, spec.height)
-                val denoisedTile = runSingleTile(session, crop) ?: crop.copy(Bitmap.Config.ARGB_8888, false)
+                val rawTile = runSingleTile(session, crop) ?: crop.copy(Bitmap.Config.ARGB_8888, false)
                 if (crop !== source) crop.recycle()
+
+                val denoisedTile = if (rawTile.width != spec.width || rawTile.height != spec.height) {
+                    val scaled = Bitmap.createScaledBitmap(rawTile, spec.width, spec.height, true)
+                    if (scaled !== rawTile) rawTile.recycle()
+                    scaled
+                } else {
+                    rawTile
+                }
 
                 val cropLeft = if (spec.left > 0) trimHalf else 0
                 val cropTop = if (spec.top > 0) trimHalf else 0

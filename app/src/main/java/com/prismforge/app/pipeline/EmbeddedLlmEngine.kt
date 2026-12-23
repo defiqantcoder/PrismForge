@@ -5,7 +5,6 @@ import android.util.Log
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
-import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
@@ -64,9 +63,9 @@ class EmbeddedLlmEngine(
 
     private val isClosed = AtomicBoolean(false)
 
-    // Accessed strictly on [executor].
+    // Engine is mutated strictly on [executor]; marked @Volatile for probeStatus() reads.
+    @Volatile
     private var engine: Engine? = null
-    private var conversation: Conversation? = null
     private var loadedFilePath: String? = null
     private var loadedLastModified: Long = 0L
     private var loadedUseGpu: Boolean = false
@@ -138,8 +137,8 @@ class EmbeddedLlmEngine(
                 }
 
                 try {
-                    val activeConv = ensureConversationLocked(file, useGpuProvider())
-                    if (activeConv == null) {
+                    val activeEngine = ensureEngineLocked(file, useGpuProvider())
+                    if (activeEngine == null) {
                         val heuristic = LocalPromptHeuristics.interpret(prompt, currentParams)
                         deferred.complete(
                             EmbeddedLlmResult.Fallback(
@@ -151,15 +150,26 @@ class EmbeddedLlmEngine(
                         return@execute
                     }
 
-                    val userMessage = "Current params: ${EditParamsJsonParser.paramsToJson(currentParams)}\nRequest: $prompt"
-                    val responseMsg = try {
-                        activeConv.sendMessage(
-                            contents = Contents.of(userMessage),
-                            thinkingConfig = ThinkingConfig(enableThinking = false)
+                    val convConfig = ConversationConfig(
+                        systemInstruction = Contents.of(EditParamsJsonParser.SYSTEM_PROMPT),
+                        samplerConfig = SamplerConfig(
+                            topK = 20,
+                            topP = 0.9,
+                            temperature = 0.15
                         )
-                    } catch (_: Throwable) {
-                        // Retry once without explicit ThinkingConfig for models/runtimes that don't accept it.
-                        activeConv.sendMessage(Contents.of(userMessage))
+                    )
+                    val userMessage = "Current params: ${EditParamsJsonParser.paramsToJson(currentParams)}\nRequest: $prompt"
+                    // Use a fresh Conversation per prompt so chat history never overflows MAX_TOKENS.
+                    val responseMsg = activeEngine.createConversation(convConfig).use { conv ->
+                        try {
+                            conv.sendMessage(
+                                contents = Contents.of(userMessage),
+                                thinkingConfig = ThinkingConfig(enableThinking = false)
+                            )
+                        } catch (_: Throwable) {
+                            // Retry once without explicit ThinkingConfig for models/runtimes that don't accept it.
+                            conv.sendMessage(Contents.of(userMessage))
+                        }
                     }
 
                     val rawText = responseMsg.contents.contents
@@ -252,13 +262,13 @@ class EmbeddedLlmEngine(
         }
     }
 
-    private fun ensureConversationLocked(modelFile: File, preferGpu: Boolean): Conversation? {
+    private fun ensureEngineLocked(modelFile: File, preferGpu: Boolean): Engine? {
         val currentFileMatch = loadedFilePath == modelFile.absolutePath &&
             loadedLastModified == modelFile.lastModified() &&
             loadedUseGpu == preferGpu
 
-        if (currentFileMatch && engine != null && conversation != null) {
-            return conversation
+        if (currentFileMatch && engine != null) {
+            return engine
         }
 
         resetResourcesLocked()
@@ -269,27 +279,8 @@ class EmbeddedLlmEngine(
         loadedFilePath = modelFile.absolutePath
         loadedLastModified = modelFile.lastModified()
         loadedUseGpu = preferGpu
-
-        return try {
-            val config = ConversationConfig(
-                systemInstruction = Contents.of(EditParamsJsonParser.SYSTEM_PROMPT),
-                samplerConfig = SamplerConfig(
-                    topK = 20,
-                    topP = 0.9,
-                    temperature = 0.15
-                )
-            )
-            initialized.first.createConversation(config).also {
-                conversation = it
-                lastErrorMessage = null
-            }
-        } catch (t: Throwable) {
-            val msg = "LiteRT-LM conversation failed: ${t.javaClass.simpleName}: ${t.message}"
-            Log.e(LOG_TAG, msg, t)
-            lastErrorMessage = msg
-            resetResourcesLocked()
-            null
-        }
+        lastErrorMessage = null
+        return initialized.first
     }
 
     private fun initializeEngineWithFallbackLocked(
@@ -331,13 +322,6 @@ class EmbeddedLlmEngine(
     }
 
     private fun resetResourcesLocked() {
-        // Always close Conversation before Engine, each at most once.
-        val conv = conversation
-        conversation = null
-        if (conv != null) {
-            runCatching { conv.close() }
-        }
-
         val eng = engine
         engine = null
         loadedFilePath = null
