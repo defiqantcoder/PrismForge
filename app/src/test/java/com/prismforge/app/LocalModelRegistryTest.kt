@@ -39,6 +39,24 @@ class LocalModelRegistryTest {
     }
 
     @Test
+    fun `recommendedModels catalog contains all 7 verified entries with descriptions and valid URLs`() {
+        val validSlotIds = LocalModelRegistry.supportedModels.map { it.id }.toSet()
+        val catalog = LocalModelRegistry.recommendedModels
+        assertEquals(7, catalog.size)
+
+        catalog.forEach { item ->
+            assertTrue("Unknown slot ${item.targetSlotId}", item.targetSlotId in validSlotIds)
+            assertTrue("Missing description for ${item.displayName}", item.description.isNotBlank())
+            assertTrue("Missing tileHint for ${item.displayName}", item.tileHint.isNotBlank())
+            assertTrue("URL rejected by allowlist: ${item.downloadUrl}", HuggingFaceModelClient.isAllowedDownloadUrl(item.downloadUrl))
+            assertEquals(
+                item.downloadUrl,
+                HuggingFaceModelClient.buildResolveUrl(item.repoId, item.fileName)
+            )
+        }
+    }
+
+    @Test
     fun `formats file size cleanly in megabytes`() {
         assertEquals("12.5 MB", LocalModelRegistry.formatFileSize((12.5 * 1024 * 1024).toLong()))
     }

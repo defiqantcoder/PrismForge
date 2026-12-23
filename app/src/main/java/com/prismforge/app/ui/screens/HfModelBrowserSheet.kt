@@ -48,6 +48,8 @@ import com.prismforge.app.data.HfFormatFilter
 import com.prismforge.app.data.HfModelFile
 import com.prismforge.app.data.HfModelRepo
 import com.prismforge.app.pipeline.LocalModelRegistry
+import com.prismforge.app.pipeline.RecommendedModel
+import com.prismforge.app.ui.components.FormatBadge
 import com.prismforge.app.ui.components.PrismPrimaryButton
 import com.prismforge.app.ui.theme.CardBorder
 import com.prismforge.app.ui.theme.CardSurface
@@ -250,118 +252,103 @@ fun HfModelBrowserSheet(
                 }
             }
 
-            // Recommended Verified Models quick-pick section (one-tap download without searching)
-            val recommendedSpecs = LocalModelRegistry.supportedModels.sortedByDescending {
-                it.id == state.targetModelId
+            // Scrollable Recommended Verified Models + Live Search Results
+            val orderedRecommended = LocalModelRegistry.recommendedModels.sortedByDescending {
+                it.targetSlotId == state.targetModelId
             }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Recommended Verified Models",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = OnSurfaceVariant
-                )
-                recommendedSpecs.take(1).forEach { spec ->
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        color = CardSurface,
-                        border = BorderStroke(1.5.dp, VioletAccent)
+
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 8.dp)
+            ) {
+                item(key = "recommended_header") {
+                    Text(
+                        text = "Recommended Verified Models",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = OnSurface,
+                        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                    )
+                }
+
+                items(
+                    items = orderedRecommended,
+                    key = { "rec_${it.targetSlotId}_${it.repoId}_${it.fileName}" }
+                ) { model ->
+                    val targetSpec = LocalModelRegistry.supportedModels.firstOrNull { it.id == model.targetSlotId }
+                    RecommendedModelCard(
+                        model = model,
+                        targetLocalFileName = targetSpec?.fileName ?: model.targetSlotId,
+                        isForActiveSlot = model.targetSlotId == state.targetModelId,
+                        isDownloadBusy = activeDownloadModelId != null,
+                        onDownload = {
+                            onDownloadFile(model.repoId, model.fileName, model.targetSlotId)
+                        }
+                    )
+                }
+
+                item(key = "search_results_header") {
+                    Column(
+                        modifier = Modifier.padding(top = 12.dp, bottom = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(
+                        HorizontalDivider(color = CardBorder, thickness = 1.dp)
+                        Text(
+                            text = "Search Results",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = OnSurface,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                }
+
+                when {
+                    state.isSearching -> {
+                        item(key = "search_loading") {
+                            Row(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    .fillMaxWidth()
+                                    .padding(vertical = 20.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = spec.recommendedRepoId,
-                                    style = MonoSm,
-                                    color = OnSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Primary
                                 )
                                 Text(
-                                    text = "${spec.recommendedFileName} → ${spec.fileName}",
-                                    style = MonoXs,
-                                    color = Primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    text = "  Searching Hugging Face Hub…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = OnSurfaceVariant
                                 )
                             }
+                        }
+                    }
 
-                            PrismPrimaryButton(
-                                text = "Download",
-                                onClick = {
-                                    onDownloadFile(spec.recommendedRepoId, spec.recommendedFileName, spec.id)
-                                },
-                                enabled = activeDownloadModelId == null,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Download,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
+                    !state.searchError.isNullOrBlank() -> {
+                        item(key = "search_error") {
+                            Text(
+                                text = state.searchError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ErrorColor,
+                                modifier = Modifier.padding(vertical = 8.dp)
                             )
                         }
                     }
-                }
-            }
 
-            // Results area
-            when {
-                state.isSearching -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 32.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                            color = Primary
-                        )
-                        Text(
-                            text = "  Searching Hugging Face Hub…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = OnSurfaceVariant
-                        )
+                    state.repos.isEmpty() -> {
+                        item(key = "search_empty") {
+                            Text(
+                                text = "No matching repositories found. Try a broader query or switch the format filter to All.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = OnSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        }
                     }
-                }
 
-                !state.searchError.isNullOrBlank() -> {
-                    Text(
-                        text = state.searchError,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ErrorColor,
-                        modifier = Modifier.padding(vertical = 12.dp)
-                    )
-                }
-
-                state.repos.isEmpty() -> {
-                    Text(
-                        text = "No matching repositories found. Try a broader query or switch the format filter to All.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = OnSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 16.dp)
-                    )
-                }
-
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    else -> {
                         items(state.repos, key = { it.id }) { repo ->
                             val isExpanded = state.expandedRepoId == repo.id
                             val files = state.filesByRepo[repo.id]
@@ -380,6 +367,89 @@ fun HfModelBrowserSheet(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecommendedModelCard(
+    model: RecommendedModel,
+    targetLocalFileName: String,
+    isForActiveSlot: Boolean,
+    isDownloadBusy: Boolean,
+    onDownload: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = CardSurface,
+        border = BorderStroke(
+            width = if (isForActiveSlot) 1.5.dp else 1.dp,
+            color = if (isForActiveSlot) VioletAccent else CardBorder
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Text(
+                    text = model.displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = OnSurface,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                )
+                FormatBadge(text = model.slotBadge)
+            }
+
+            Text(
+                text = model.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = OnSurfaceVariant
+            )
+
+            Text(
+                text = "${model.runtimeLabel} • ${model.sizeHint} • ${model.tileHint}",
+                style = MonoXs,
+                color = Primary
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Saves as $targetLocalFileName",
+                    style = MonoXs,
+                    color = OnSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                )
+
+                PrismPrimaryButton(
+                    text = "Download",
+                    onClick = onDownload,
+                    enabled = !isDownloadBusy,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                )
             }
         }
     }

@@ -22,6 +22,19 @@ data class ModelSpec(
     val recommendedFileName: String
 )
 
+data class RecommendedModel(
+    val displayName: String,
+    val targetSlotId: String,
+    val slotBadge: String,
+    val repoId: String,
+    val fileName: String,
+    val downloadUrl: String,
+    val sizeHint: String,
+    val runtimeLabel: String,
+    val tileHint: String,
+    val description: String
+)
+
 /**
  * Inspects app assets (`assets/models/`) and app-private storage (`filesDir/models/`)
  * for locally installed ONNX / LiteRT model weights. Never fetches from the network.
@@ -74,6 +87,93 @@ object LocalModelRegistry {
             defaultHfFilter = HfFormatFilter.ALL,
             recommendedRepoId = "othytenk/realesrgan-x4plus",
             recommendedFileName = "realesrgan_x4plus_fp16.onnx"
+        )
+    )
+
+    val recommendedModels: List<RecommendedModel> = listOf(
+        RecommendedModel(
+            displayName = "Zero-DCE (Fast Low-Light Recovery)",
+            targetSlotId = "zero_dce",
+            slotBadge = "Low-Light",
+            repoId = "mlboydaisuke/zero-dce-litert",
+            fileName = "zerodce_512.tflite",
+            downloadUrl = "https://huggingface.co/mlboydaisuke/zero-dce-litert/resolve/main/zerodce_512.tflite?download=true",
+            sizeHint = "~0.2 MB",
+            runtimeLabel = "LiteRT FP16 GPU",
+            tileHint = "512x512",
+            description = "Tiny GPU-native model that brightens dark shadows and dim indoor shots using smooth tone curves without blowing out highlights."
+        ),
+        RecommendedModel(
+            displayName = "NAFNet GoPro (Fast Denoise & Deblur)",
+            targetSlotId = "nafnet",
+            slotBadge = "Denoise",
+            repoId = "kurzemnieks/nafnet-gopro-onnx",
+            fileName = "nafnet_gopro_width64.onnx",
+            downloadUrl = "https://huggingface.co/kurzemnieks/nafnet-gopro-onnx/resolve/main/nafnet_gopro_width64.onnx?download=true",
+            sizeHint = "~68 MB",
+            runtimeLabel = "ONNX",
+            tileHint = "[1, 3, H, W] dynamic",
+            description = "Cleans up grain, mild motion blur, and low-light speckles while keeping textures crisp instead of smearing skin."
+        ),
+        RecommendedModel(
+            displayName = "Real-ESRGAN General v3 (Balanced Fast Upscale)",
+            targetSlotId = "realesrgan_fast",
+            slotBadge = "Upscale",
+            repoId = "Heliosoph/realesrgan-onnx",
+            fileName = "realesr-general-x4v3.onnx",
+            downloadUrl = "https://huggingface.co/Heliosoph/realesrgan-onnx/resolve/main/realesr-general-x4v3.onnx?download=true",
+            sizeHint = "~4.9 MB",
+            runtimeLabel = "ONNX",
+            tileHint = "dynamic tile",
+            description = "Best everyday upscaler for real photos—sharpens edges and recovers fine detail without over-sharpening skin or adding weird artifacts."
+        ),
+        RecommendedModel(
+            displayName = "Real-ESRGAN x4plus FP16 (Max-Detail 4x Upscale)",
+            targetSlotId = "realesrgan_v4",
+            slotBadge = "Upscale",
+            repoId = "othytenk/realesrgan-x4plus",
+            fileName = "realesrgan_x4plus_fp16.onnx",
+            downloadUrl = "https://huggingface.co/othytenk/realesrgan-x4plus/resolve/main/realesrgan_x4plus_fp16.onnx?download=true",
+            sizeHint = "~34 MB",
+            runtimeLabel = "ONNX FP16",
+            tileHint = "dynamic tile",
+            description = "More aggressive 4x enhancement for heavy crops or prints where you want maximum crispness."
+        ),
+        RecommendedModel(
+            displayName = "SwinIR Color Denoise 25 (Alternative Denoiser)",
+            targetSlotId = "nafnet",
+            slotBadge = "Denoise",
+            repoId = "Heliosoph/swinir-onnx",
+            fileName = "swinir_denoising_color_25.onnx",
+            downloadUrl = "https://huggingface.co/Heliosoph/swinir-onnx/resolve/main/swinir_denoising_color_25.onnx?download=true",
+            sizeHint = "~45 MB",
+            runtimeLabel = "ONNX",
+            tileHint = "fixed 128x128 tile (slower on mobile)",
+            description = "Swin Transformer reference denoiser trained for uniform Gaussian noise. Slower than NAFNet, great for testing cleaner flat areas."
+        ),
+        RecommendedModel(
+            displayName = "SwinIR Real-SR x4 (Alternative Heavy Restoration)",
+            targetSlotId = "realesrgan_v4",
+            slotBadge = "Upscale",
+            repoId = "Heliosoph/swinir-onnx",
+            fileName = "swinir_realsr_x4.onnx",
+            downloadUrl = "https://huggingface.co/Heliosoph/swinir-onnx/resolve/main/swinir_realsr_x4.onnx?download=true",
+            sizeHint = "~110 MB",
+            runtimeLabel = "ONNX",
+            tileHint = "fixed 64x64 tile (slower on mobile)",
+            description = "Heavyweight transformer upscaler that removes compression artifacts, sensor noise, and mild blur while upscaling 4x."
+        ),
+        RecommendedModel(
+            displayName = "Swin2SR Real-World x4 (Alternative Compressed-Photo SR)",
+            targetSlotId = "realesrgan_v4",
+            slotBadge = "Upscale",
+            repoId = "onnx-community/swin2SR-realworld-sr-x4-64-bsrgan-psnr-ONNX",
+            fileName = "onnx/model.onnx",
+            downloadUrl = "https://huggingface.co/onnx-community/swin2SR-realworld-sr-x4-64-bsrgan-psnr-ONNX/resolve/main/onnx/model.onnx?download=true",
+            sizeHint = "~48 MB",
+            runtimeLabel = "ONNX SwinV2",
+            tileHint = "SwinV2 Transformer",
+            description = "Trained on real-world compressed and noisy images to produce natural-looking textures without harsh oversharpening."
         )
     )
 
