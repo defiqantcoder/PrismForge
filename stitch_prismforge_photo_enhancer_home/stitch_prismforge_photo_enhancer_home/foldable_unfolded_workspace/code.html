@@ -1,0 +1,291 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PrismForge — Foldable Unfolded Workspace</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'obsidian-bg': '#0D0E12',
+        'sheet-surface': '#14161F',
+        'card-surface': '#171921',
+        'violet-accent': '#7C3AED',
+        'card-border': '#2D313E',
+        'offline-dot': '#22C55E',
+        'primary': '#D2BBFF',
+        'on-primary': '#3F008E',
+        'primary-container': '#7C3AED',
+        'on-primary-container': '#EDE0FF',
+        'secondary': '#D2BBFF',
+        'on-secondary': '#3B1E6F',
+        'secondary-container': '#523787',
+        'on-secondary-container': '#C3A6FF',
+        'surface': '#0D0E12',
+        'surface-container-lowest': '#0C0E16',
+        'surface-container-low': '#14161D',
+        'surface-container': '#171921',
+        'surface-container-high': '#222530',
+        'surface-container-highest': '#2D313E',
+        'on-surface': '#E1E1ED',
+        'on-surface-variant': '#A8AAB8',
+        'outline': '#6E7282',
+        'outline-variant': '#2D313E',
+        'status-offline': '#4AE176',
+        'on-status-offline': '#003915',
+        'status-offline-container': '#005321',
+        'on-status-offline-container': '#6BFF8F',
+        'error': '#FFB4AB',
+        'on-error': '#690005',
+        'shadow': '#000000',
+        'scrim': '#000000',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'DEFAULT': '12px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'card-pad-sm': '12px',
+        'card-pad-md': '16px',
+        'card-pad-lg': '24px',
+      },
+      fontFamily: {
+        'display': ['"Wix Madefor Display"', 'sans-serif'],
+        'headline': ['"Wix Madefor Display"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Spline Sans Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.4px', fontWeight: '700' }],
+        'headline-md': ['22px', { lineHeight: '28px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'title-lg': ['20px', { lineHeight: '26px', letterSpacing: '-0.2px', fontWeight: '700' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-sm': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0.15px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.3px', fontWeight: '500' }],
+        'label-sm': ['12px', { lineHeight: '14px', letterSpacing: '0.3px', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '200ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Wix+Madefor+Display:wght@700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Spline+Sans+Mono:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased">
+  <div class="min-h-[1024px] w-full max-w-[768px] mx-auto bg-surface flex flex-col justify-between" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <!-- Top Chrome: Android Tablet Status Bar + Studio Top Bar -->
+    <div>
+      <div class="flex items-center justify-between px-gutter-lg pt-gutter-sm pb-gutter-xs text-on-surface" aria-label="Android status bar">
+        <span data-design-text-token="label-md" class="font-label text-label-md tabular-nums text-on-surface">9:41</span>
+        <div class="flex items-center gap-gutter-xs text-on-surface">
+          <span class="material-symbols-outlined text-[16px]" aria-label="Wi-Fi connected">wifi</span>
+          <span class="material-symbols-outlined text-[16px]" aria-label="Cellular signal">signal_cellular_alt</span>
+          <span class="material-symbols-outlined text-[16px]" aria-label="Battery full">battery_full</span>
+        </div>
+      </div>
+
+      <header class="flex items-center justify-between gap-gutter-md px-gutter-lg py-card-pad-sm border-b border-outline-variant">
+        <div class="flex items-center gap-gutter-sm min-w-0">
+          <button type="button" aria-label="Back to gallery" class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-on-surface hover:bg-surface-container-high">
+            <span class="material-symbols-outlined text-[20px]">arrow_back</span>
+          </button>
+          <div class="flex items-center gap-gutter-sm min-w-0">
+            <span data-design-text-token="title-md" class="font-headline text-title-md text-on-surface">PrismForge</span>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant truncate">IMG_20261108_1422.RAW • 24mm • f/1.8 • ISO 80</span>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-gutter-sm shrink-0">
+          <div class="inline-flex items-center gap-gutter-xs rounded-full border border-outline-variant bg-surface-container px-card-pad-sm py-gutter-xs">
+            <span class="h-2 w-2 rounded-full bg-offline-dot shrink-0" aria-hidden="true"></span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface whitespace-nowrap">PocketPal Local LLM • Offline</span>
+          </div>
+          <button type="button" aria-label="Toggle split comparison" class="inline-flex h-8 w-8 items-center justify-center rounded-full text-primary bg-surface-container hover:bg-surface-container-high">
+            <span class="material-symbols-outlined text-[18px]">compare</span>
+          </button>
+          <button type="button" aria-label="Undo" class="inline-flex h-8 w-8 items-center justify-center rounded-full text-on-surface-variant hover:bg-surface-container-high">
+            <span class="material-symbols-outlined text-[18px]">undo</span>
+          </button>
+          <button type="button" aria-label="Redo" class="inline-flex h-8 w-8 items-center justify-center rounded-full text-on-surface-variant hover:bg-surface-container-high">
+            <span class="material-symbols-outlined text-[18px]">redo</span>
+          </button>
+          <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="inline-flex items-center justify-center rounded-full bg-primary-container px-gutter-md py-gutter-xs font-label text-label-lg text-on-primary-container hover:bg-violet-accent">
+            <span data-design-text-token="label-lg">Export</span>
+          </button>
+        </div>
+      </header>
+    </div>
+
+    <!-- Unfolded Two-Pane Studio Workspace -->
+    <main class="flex-1 grid grid-cols-12 gap-gutter-md px-gutter-lg py-gutter-md items-stretch">
+
+      <!-- Left Pane: 4:5 Photo Canvas & Live Telemetry -->
+      <section aria-label="Photo comparison canvas" class="col-span-7 flex flex-col justify-between gap-gutter-sm">
+        <div class="relative flex-1 min-h-[420px] rounded-lg border border-outline-variant bg-surface-container-lowest overflow-hidden">
+          <img src="images/image_1.png" alt="Coastal cliffs at sunset enhanced" class="h-full w-full object-cover">
+          <img src="images/image_1.png" alt="Coastal cliffs before enhancement" class="absolute inset-0 h-full w-full object-cover brightness-75 contrast-90 saturate-50" style="clip-path: inset(0 50% 0 0);">
+
+          <div class="absolute inset-y-0 left-1/2 -translate-x-1/2 w-[1.5px] bg-on-surface/90 pointer-events-none flex items-center justify-center">
+            <div class="h-8 w-3 rounded-full bg-on-surface border border-surface flex items-center justify-center">
+              <div class="h-3.5 w-[1.5px] rounded-full bg-surface"></div>
+            </div>
+          </div>
+
+          <span data-design-text-token="mono-sm" class="absolute top-gutter-sm left-gutter-sm rounded-sm bg-surface/80 border border-outline-variant px-gutter-sm py-gutter-xs font-mono text-mono-sm text-on-surface">BEFORE</span>
+          <span data-design-text-token="mono-sm" class="absolute top-gutter-sm left-[53%] rounded-sm bg-surface/80 border border-outline-variant px-gutter-sm py-gutter-xs font-mono text-mono-sm text-on-surface">AFTER</span>
+
+          <div class="absolute top-gutter-sm right-gutter-sm rounded-sm bg-surface/80 border border-outline-variant px-gutter-sm py-gutter-xs" aria-label="RGB luminance histogram">
+            <svg width="72" height="26" viewBox="0 0 64 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+              <path d="M0 24 L0 20 Q8 18 14 10 Q20 4 28 12 Q36 18 44 8 Q52 2 58 14 L64 20 L64 24 Z" fill="#D2BBFF" fill-opacity="0.35"></path>
+              <path d="M0 24 L0 22 Q10 14 18 16 Q26 18 34 6 Q42 12 50 16 Q58 18 64 19 L64 24 Z" fill="#4AE176" fill-opacity="0.30"></path>
+              <path d="M0 24 L0 18 Q12 8 22 14 Q32 20 42 10 Q52 14 64 18 L64 24 Z" fill="#FFB784" fill-opacity="0.30"></path>
+              <path d="M0 20 Q8 18 14 10 Q20 4 28 12 Q36 18 44 8 Q52 2 58 14 L64 20" stroke="#E1E1ED" stroke-width="1" stroke-opacity="0.75"></path>
+            </svg>
+          </div>
+        </div>
+
+        <div class="flex items-center justify-between rounded-lg border border-outline-variant bg-surface-container px-card-pad-sm py-gutter-sm">
+          <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums">4032 × 5040 • CIELAB + Real-ESRGAN Fast</span>
+          <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-primary tabular-nums">+0.35 EV • SH +28</span>
+        </div>
+      </section>
+
+      <!-- Right Pane: Docked Tool & Prompt Inspector -->
+      <aside aria-label="Editor controls inspector" class="col-span-5 rounded-xl border border-outline-variant bg-surface-container p-card-pad-md flex flex-col justify-between gap-gutter-md">
+        <div class="flex flex-col gap-gutter-md">
+          <!-- Inspector Tabs -->
+          <div class="flex items-center justify-between border-b border-outline-variant pb-gutter-sm gap-gutter-xs" role="tablist">
+            <button type="button" role="tab" aria-selected="true" class="font-label text-label-sm text-on-surface border-b-2 border-violet-accent pb-gutter-xs">
+              <span data-design-text-token="label-sm">Auto</span>
+            </button>
+            <button type="button" role="tab" aria-selected="false" class="font-label text-label-sm text-on-surface-variant hover:text-on-surface pb-gutter-xs">
+              <span data-design-text-token="label-sm">Adjust</span>
+            </button>
+            <button type="button" role="tab" aria-selected="false" class="font-label text-label-sm text-on-surface-variant hover:text-on-surface pb-gutter-xs">
+              <span data-design-text-token="label-sm">Prompt</span>
+            </button>
+            <button type="button" role="tab" aria-selected="false" class="font-label text-label-sm text-on-surface-variant hover:text-on-surface pb-gutter-xs">
+              <span data-design-text-token="label-sm">Upscale</span>
+            </button>
+            <button type="button" role="tab" aria-selected="false" class="font-label text-label-sm text-on-surface-variant hover:text-on-surface pb-gutter-xs">
+              <span data-design-text-token="label-sm">History</span>
+            </button>
+          </div>
+
+          <!-- Enhancement Strength Slider -->
+          <div class="flex flex-col gap-gutter-xs">
+            <div class="flex items-center justify-between">
+              <span data-design-text-token="title-sm" class="font-title text-title-sm text-on-surface">Enhancement Strength</span>
+              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-primary tabular-nums">+68</span>
+            </div>
+            <div class="relative flex items-center h-5" role="slider" aria-label="Enhancement Strength" aria-valuemin="0" aria-valuemax="100" aria-valuenow="68">
+              <div class="w-full h-1.5 rounded-full bg-surface-container-highest relative">
+                <div class="absolute inset-y-0 left-0 w-[68%] bg-primary-container rounded-full"></div>
+              </div>
+              <div class="absolute left-[68%] -translate-x-1/2 h-4 w-4 rounded-full bg-on-surface border-2 border-primary-container"></div>
+            </div>
+          </div>
+
+          <!-- 2x2 Parameter Cards -->
+          <div class="grid grid-cols-2 gap-gutter-sm items-stretch">
+            <button type="button" aria-pressed="true" class="h-full rounded-lg border border-violet-accent bg-surface-container-low p-card-pad-sm flex flex-col justify-between gap-gutter-sm text-left">
+              <div class="flex items-center justify-between w-full">
+                <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-primary tabular-nums">+40</span>
+                <span class="inline-flex h-5 w-8 items-center rounded-full bg-primary-container p-1 justify-end"><span class="h-3 w-3 rounded-full bg-on-primary-container"></span></span>
+              </div>
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface">Shadow Recovery</span>
+            </button>
+
+            <button type="button" aria-pressed="true" class="h-full rounded-lg border border-violet-accent bg-surface-container-low p-card-pad-sm flex flex-col justify-between gap-gutter-sm text-left">
+              <div class="flex items-center justify-between w-full">
+                <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-primary tabular-nums">+15</span>
+                <span class="inline-flex h-5 w-8 items-center rounded-full bg-primary-container p-1 justify-end"><span class="h-3 w-3 rounded-full bg-on-primary-container"></span></span>
+              </div>
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface">Dehaze</span>
+            </button>
+
+            <button type="button" aria-pressed="true" class="h-full rounded-lg border border-violet-accent bg-surface-container-low p-card-pad-sm flex flex-col justify-between gap-gutter-sm text-left">
+              <div class="flex items-center justify-between w-full">
+                <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-primary tabular-nums">+22</span>
+                <span class="inline-flex h-5 w-8 items-center rounded-full bg-primary-container p-1 justify-end"><span class="h-3 w-3 rounded-full bg-on-primary-container"></span></span>
+              </div>
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface">Color Pop</span>
+            </button>
+
+            <button type="button" aria-pressed="false" class="h-full rounded-lg border border-outline-variant bg-surface-container-low p-card-pad-sm flex flex-col justify-between gap-gutter-sm text-left">
+              <div class="flex items-center justify-between w-full">
+                <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums">+12</span>
+                <span class="inline-flex h-5 w-8 items-center rounded-full bg-surface-container-highest p-1 justify-start"><span class="h-3 w-3 rounded-full bg-on-surface-variant"></span></span>
+              </div>
+              <span data-design-text-token="label-sm" class="font-label text-label-sm text-on-surface-variant">Denoise</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Docked Local AI Prompt Box -->
+        <div class="flex flex-col gap-gutter-sm pt-gutter-sm border-t border-outline-variant">
+          <div class="rounded-lg border border-violet-accent bg-surface-container-low p-card-pad-sm flex flex-col gap-gutter-sm">
+            <textarea rows="2" aria-label="Local AI Prompt" class="w-full resize-none bg-transparent border-0 p-0 font-body text-body-sm text-on-surface placeholder:text-on-surface-variant focus:ring-0 focus:outline-none">Enhance foreground rocks &amp; warm sunset...</textarea>
+            <div class="flex items-center justify-between">
+              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant">Local LLM • 0.3s</span>
+              <button type="button" class="rounded-full bg-primary-container px-card-pad-sm py-gutter-xs font-label text-label-sm text-on-primary-container hover:bg-violet-accent">
+                <span data-design-text-token="label-sm">Apply</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+    </main>
+
+    <!-- Android Gesture Navigation Bar -->
+    <footer class="px-gutter-lg py-gutter-xs flex items-center justify-center" aria-label="Android gesture navigation">
+      <div class="h-1 w-32 rounded-full bg-on-surface-variant/40"></div>
+    </footer>
+
+  </div>
+
+
+</body></html>

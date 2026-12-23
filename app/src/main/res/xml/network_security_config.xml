@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Block all cleartext traffic by default; PrismForge is strictly offline. -->
+    <base-config cleartextTrafficPermitted="false" />
+
+    <!-- Allow cleartext HTTP exclusively to local loopback for PocketPal AI. -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

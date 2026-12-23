@@ -1,0 +1,788 @@
+package com.prismforge.app.viewmodel
+
+import android.app.Application
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.prismforge.app.data.ExifUtils
+import com.prismforge.app.data.PocketPalClient
+import com.prismforge.app.data.PocketPalResult
+import com.prismforge.app.data.SampleGallery
+import com.prismforge.app.model.AdjustSubTab
+import com.prismforge.app.model.AutoEnhanceToggles
+import com.prismforge.app.model.EditParams
+import com.prismforge.app.model.EditSnapshot
+import com.prismforge.app.model.EditorTab
+import com.prismforge.app.model.ExportFormat
+import com.prismforge.app.model.ExportSettings
+import com.prismforge.app.model.GalleryPhoto
+import com.prismforge.app.model.HistogramData
+import com.prismforge.app.model.LocalModelInfo
+import com.prismforge.app.model.PhotoMetadata
+import com.prismforge.app.model.PocketPalConnectionStatus
+import com.prismforge.app.model.PocketPalState
+import com.prismforge.app.model.ProcessingState
+import com.prismforge.app.model.UpscaleEngine
+import com.prismforge.app.pipeline.ExportManager
+import com.prismforge.app.pipeline.ImagePreviewPipeline
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+data class EditorUiState(
+    val selectedUri: Uri? = null,
+    val selectedSampleRes: Int? = SampleGallery.items.first().sampleDrawableRes,
+    val metadata: PhotoMetadata = PhotoMetadata(),
+    val originalPreview: Bitmap? = null,
+    val adjustedPreview: Bitmap? = null,
+    val histogram: HistogramData = HistogramData.Empty,
+    val recentPhotos: List<GalleryPhoto> = SampleGallery.items,
+
+    // Non-destructive edit state
+    val editParams: EditParams = EditParams.AutoEnhancePreset,
+    val autoEnhanceToggles: AutoEnhanceToggles = AutoEnhanceToggles(),
+    val splitPosition: Float = 0.5f,
+    val compareEnabled: Boolean = true,
+    val showHistogram: Boolean = true,
+    val activeTab: EditorTab = EditorTab.AUTO_ENHANCE,
+    val activeAdjustSubTab: AdjustSubTab = AdjustSubTab.LIGHT,
+
+    // Undo / Redo + named snapshots
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val snapshots: List<EditSnapshot> = emptyList(),
+    val activeSnapshotId: String? = null,
+
+    // Upscale
+    val selectedUpscaleEngine: UpscaleEngine = UpscaleEngine.REAL_ESRGAN_2X,
+    val processingState: ProcessingState = ProcessingState(),
+
+    // PocketPal Local LLM
+    val pocketPalState: PocketPalState = PocketPalState(),
+    val promptDraft: String = "",
+    val promptStatusMessage: String? = null,
+    val showOfflineFallbackDialog: Boolean = false,
+
+    // Sheets / dialogs
+    val showAiPromptSheet: Boolean = false,
+    val showExportSheet: Boolean = false,
+
+    // Export
+    val exportSettings: ExportSettings = ExportSettings(),
+    val isExporting: Boolean = false,
+    val exportFeedbackMessage: String? = null,
+
+    // Settings & local models
+    val localModels: List<LocalModelInfo> = SampleGallery.defaultLocalModels,
+    val gpuAccelerationEnabled: Boolean = true,
+    val tiledInferenceEnabled: Boolean = true,
+    val previewUnfoldedLayout: Boolean = false
+)
+
+class MainEditorViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val pocketPalClient = PocketPalClient()
+    private val undoStack = ArrayDeque<EditParams>()
+    private val redoStack = ArrayDeque<EditParams>()
+
+    private var previewJob: Job? = null
+    private var tileProcessingJob: Job? = null
+
+    private val _uiState = MutableStateFlow(EditorUiState())
+    val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
+
+    init {
+        val initialPhoto = SampleGallery.items.first()
+        loadGalleryPhoto(initialPhoto)
+    }
+
+    fun loadPickedUri(uri: Uri) {
+        val context = getApplication<Application>()
+        viewModelScope.launch {
+            val bitmap = ImagePreviewPipeline.decodePreviewBitmap(
+                context = context,
+                uri = uri,
+                sampleDrawableRes = null
+            )
+            val fallbackW = bitmap?.width ?: 4032
+            val fallbackH = bitmap?.height ?: 3024
+            val metadata = ExifUtils.readMetadata(context, uri, fallbackW, fallbackH)
+
+            val newGalleryItem = GalleryPhoto(
+                id = "uri_${uri.hashCode()}",
+                fileName = metadata.fileName,
+                formatBadge = metadata.formatLabel.take(4),
+                resolutionLabel = metadata.megapixelsLabel.replace(" ", ""),
+                relativeDate = "Just now",
+                megapixels = ((metadata.width.toLong() * metadata.height.toLong()) / 1_000_000f).coerceAtLeast(1f),
+                sortOrder = -1,
+                width = metadata.width,
+                height = metadata.height,
+                exifSummary = metadata.exifSummary,
+                sampleDrawableRes = null,
+                uri = uri
+            )
+
+            resetStacksWithInitialSnapshots(metadata, EditParams.Default)
+            _uiState.update { state ->
+                val deduped = state.recentPhotos.filterNot { it.uri == uri }
+                state.copy(
+                    selectedUri = uri,
+                    selectedSampleRes = null,
+                    metadata = metadata,
+                    originalPreview = bitmap,
+                    adjustedPreview = bitmap,
+                    editParams = EditParams.Default,
+                    activeTab = EditorTab.AUTO_ENHANCE,
+                    splitPosition = 0.5f,
+                    compareEnabled = true,
+                    recentPhotos = listOf(newGalleryItem) + deduped,
+                    exportFeedbackMessage = null
+                )
+            }
+            bitmap?.let { recomputePreviewAndHistogram(it, EditParams.Default) }
+        }
+    }
+
+    fun loadGalleryPhoto(photo: GalleryPhoto) {
+        val context = getApplication<Application>()
+        viewModelScope.launch {
+            val metadata = PhotoMetadata(
+                fileName = photo.fileName,
+                width = photo.width,
+                height = photo.height,
+                exifSummary = photo.exifSummary,
+                formatLabel = photo.formatBadge
+            )
+            val initialParams = if (photo.id == "sample_coast") {
+                EditParams.AutoEnhancePreset
+            } else {
+                EditParams.AutoEnhancePreset.copy(enhancementStrength = 52)
+            }
+
+            val bitmap = ImagePreviewPipeline.decodePreviewBitmap(
+                context = context,
+                uri = photo.uri,
+                sampleDrawableRes = photo.sampleDrawableRes
+            )
+
+            resetStacksWithInitialSnapshots(metadata, initialParams)
+            _uiState.update { state ->
+                state.copy(
+                    selectedUri = photo.uri,
+                    selectedSampleRes = photo.sampleDrawableRes,
+                    metadata = metadata,
+                    originalPreview = bitmap,
+                    adjustedPreview = bitmap,
+                    editParams = initialParams,
+                    activeTab = EditorTab.AUTO_ENHANCE,
+                    splitPosition = 0.5f,
+                    compareEnabled = true,
+                    exportFeedbackMessage = null
+                )
+            }
+            bitmap?.let { recomputePreviewAndHistogram(it, initialParams) }
+        }
+    }
+
+    private fun resetStacksWithInitialSnapshots(metadata: PhotoMetadata, activeParams: EditParams) {
+        undoStack.clear()
+        redoStack.clear()
+
+        val initialSnapshots = if (activeParams.isDefault) {
+            listOf(
+                EditSnapshot(
+                    id = UUID.randomUUID().toString(),
+                    title = "Original Import",
+                    subtitle = "${metadata.dimensionsLabel} • unmodified source",
+                    timestamp = currentTimeLabel(),
+                    params = EditParams.Default
+                )
+            )
+        } else {
+            undoStack.addLast(EditParams.Default)
+            listOf(
+                EditSnapshot(
+                    id = "snap_ai_demo",
+                    title = "AI Prompt: Golden sunset & rocks",
+                    subtitle = "${activeParams.summaryLine()} • 0.3s",
+                    timestamp = currentTimeLabel(),
+                    params = activeParams
+                ),
+                EditSnapshot(
+                    id = "snap_light_demo",
+                    title = "Manual Adjust: Light",
+                    subtitle = "highlights -15 • contrast +8 • clarity +12",
+                    timestamp = "14:24",
+                    params = activeParams.copy(warmth = 0, dehaze = 0, denoise = 0)
+                ),
+                EditSnapshot(
+                    id = "snap_auto_demo",
+                    title = "Auto Enhance (CIELAB CLAHE)",
+                    subtitle = "strength +68 • dehaze +15 • skin-safe",
+                    timestamp = "14:23",
+                    params = EditParams.AutoEnhancePreset
+                ),
+                EditSnapshot(
+                    id = "snap_orig_demo",
+                    title = "Original RAW Import",
+                    subtitle = "${metadata.dimensionsLabel} • unmodified source",
+                    timestamp = "14:22",
+                    params = EditParams.Default
+                )
+            )
+        }
+
+        _uiState.update {
+            it.copy(
+                snapshots = initialSnapshots,
+                activeSnapshotId = initialSnapshots.firstOrNull()?.id,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+    }
+
+    // --- Live EditParams & Undo/Redo ---
+
+    fun updateParams(
+        transform: (EditParams) -> EditParams,
+        recordSnapshot: Boolean = false,
+        snapshotTitle: String? = null
+    ) {
+        val current = _uiState.value.editParams
+        val next = transform(current).clamped()
+        if (next == current && !recordSnapshot) return
+
+        if (recordSnapshot) {
+            pushUndo(current)
+            addSnapshot(
+                title = snapshotTitle ?: "Manual Adjust: ${_uiState.value.activeAdjustSubTab.label}",
+                subtitle = next.summaryLine(),
+                params = next
+            )
+        }
+
+        _uiState.update {
+            it.copy(
+                editParams = next,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        _uiState.value.originalPreview?.let { recomputePreviewAndHistogram(it, next) }
+    }
+
+    /** Called when user releases a slider drag to commit one clean undo step. */
+    fun commitEditStep(label: String, previousParams: EditParams) {
+        val current = _uiState.value.editParams
+        if (current == previousParams) return
+        pushUndo(previousParams)
+        addSnapshot(
+            title = label,
+            subtitle = current.summaryLine(),
+            params = current
+        )
+        _uiState.update {
+            it.copy(
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+    }
+
+    fun applyAutoEnhancePreset() {
+        val current = _uiState.value.editParams
+        val toggles = _uiState.value.autoEnhanceToggles
+        val preset = EditParams.AutoEnhancePreset.copy(
+            shadows = if (toggles.shadowRecovery) 40 else 0,
+            dehaze = if (toggles.dehaze) 15 else 0,
+            vibrance = if (toggles.colorPop) 22 else 0,
+            denoise = if (toggles.denoise) 18 else 0
+        )
+        pushUndo(current)
+        addSnapshot(
+            title = "Auto Enhance (CIELAB CLAHE)",
+            subtitle = "strength +${preset.enhancementStrength} • dehaze +${preset.dehaze} • skin-safe",
+            params = preset
+        )
+        _uiState.update {
+            it.copy(
+                editParams = preset,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                promptStatusMessage = "Applied offline OpenCV preset"
+            )
+        }
+        _uiState.value.originalPreview?.let { recomputePreviewAndHistogram(it, preset) }
+    }
+
+    fun toggleAutoFeature(feature: String) {
+        _uiState.update { state ->
+            val current = state.autoEnhanceToggles
+            val updated = when (feature) {
+                "shadow" -> current.copy(shadowRecovery = !current.shadowRecovery)
+                "dehaze" -> current.copy(dehaze = !current.dehaze)
+                "color" -> current.copy(colorPop = !current.colorPop)
+                "denoise" -> current.copy(denoise = !current.denoise)
+                else -> current
+            }
+            val nextParams = state.editParams.copy(
+                shadows = if (feature == "shadow") (if (updated.shadowRecovery) 40 else 0) else state.editParams.shadows,
+                dehaze = if (feature == "dehaze") (if (updated.dehaze) 15 else 0) else state.editParams.dehaze,
+                vibrance = if (feature == "color") (if (updated.colorPop) 22 else 0) else state.editParams.vibrance,
+                denoise = if (feature == "denoise") (if (updated.denoise) 18 else 0) else state.editParams.denoise
+            )
+            pushUndo(state.editParams)
+            state.copy(
+                autoEnhanceToggles = updated,
+                editParams = nextParams,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        _uiState.value.originalPreview?.let { recomputePreviewAndHistogram(it, _uiState.value.editParams) }
+    }
+
+    fun resetAdjustments() {
+        val current = _uiState.value.editParams
+        if (current.isDefault) return
+        pushUndo(current)
+        addSnapshot(
+            title = "Reverted to Original",
+            subtitle = "${_uiState.value.metadata.dimensionsLabel} • unmodified source",
+            params = EditParams.Default
+        )
+        _uiState.update {
+            it.copy(
+                editParams = EditParams.Default,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        _uiState.value.originalPreview?.let { recomputePreviewAndHistogram(it, EditParams.Default) }
+    }
+
+    fun selectSnapshot(snapshot: EditSnapshot) {
+        val current = _uiState.value.editParams
+        if (current != snapshot.params) {
+            pushUndo(current)
+        }
+        _uiState.update {
+            it.copy(
+                editParams = snapshot.params,
+                activeSnapshotId = snapshot.id,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        _uiState.value.originalPreview?.let { recomputePreviewAndHistogram(it, snapshot.params) }
+    }
+
+    fun undo() {
+        if (undoStack.isEmpty()) return
+        val current = _uiState.value.editParams
+        val previous = undoStack.removeLast()
+        redoStack.addLast(current)
+        _uiState.update {
+            it.copy(
+                editParams = previous,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        _uiState.value.originalPreview?.let { recomputePreviewAndHistogram(it, previous) }
+    }
+
+    fun redo() {
+        if (redoStack.isEmpty()) return
+        val current = _uiState.value.editParams
+        val next = redoStack.removeLast()
+        undoStack.addLast(current)
+        _uiState.update {
+            it.copy(
+                editParams = next,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty()
+            )
+        }
+        _uiState.value.originalPreview?.let { recomputePreviewAndHistogram(it, next) }
+    }
+
+    private fun pushUndo(params: EditParams) {
+        if (undoStack.size >= 40) undoStack.removeFirst()
+        undoStack.addLast(params)
+        redoStack.clear()
+    }
+
+    private fun addSnapshot(title: String, subtitle: String, params: EditParams) {
+        val snap = EditSnapshot(
+            id = UUID.randomUUID().toString(),
+            title = title,
+            subtitle = subtitle,
+            timestamp = currentTimeLabel(),
+            params = params
+        )
+        _uiState.update { state ->
+            state.copy(
+                snapshots = (listOf(snap) + state.snapshots).take(20),
+                activeSnapshotId = snap.id
+            )
+        }
+    }
+
+    // --- Canvas & Tabs ---
+
+    fun setSplitPosition(position: Float) {
+        _uiState.update { it.copy(splitPosition = position.coerceIn(0.05f, 0.95f)) }
+    }
+
+    fun toggleCompare() {
+        _uiState.update { it.copy(compareEnabled = !it.compareEnabled) }
+    }
+
+    fun toggleHistogram() {
+        _uiState.update { it.copy(showHistogram = !it.showHistogram) }
+    }
+
+    fun setActiveTab(tab: EditorTab) {
+        _uiState.update { state ->
+            state.copy(
+                activeTab = tab,
+                showAiPromptSheet = tab == EditorTab.AI_PROMPT
+            )
+        }
+    }
+
+    fun setActiveAdjustSubTab(subTab: AdjustSubTab) {
+        _uiState.update { it.copy(activeAdjustSubTab = subTab) }
+    }
+
+    fun setAiPromptSheetVisible(visible: Boolean) {
+        _uiState.update { state ->
+            state.copy(
+                showAiPromptSheet = visible,
+                activeTab = if (!visible && state.activeTab == EditorTab.AI_PROMPT) {
+                    EditorTab.AUTO_ENHANCE
+                } else {
+                    state.activeTab
+                }
+            )
+        }
+    }
+
+    fun setExportSheetVisible(visible: Boolean) {
+        _uiState.update { it.copy(showExportSheet = visible, exportFeedbackMessage = null) }
+    }
+
+    fun dismissFallbackDialog() {
+        _uiState.update { it.copy(showOfflineFallbackDialog = false) }
+    }
+
+    fun showFallbackPreviewDialog() {
+        _uiState.update { it.copy(showOfflineFallbackDialog = true) }
+    }
+
+    // --- Upscale & Tiled Processing Simulation ---
+
+    fun selectUpscaleEngine(engine: UpscaleEngine) {
+        _uiState.update { it.copy(selectedUpscaleEngine = engine) }
+    }
+
+    fun runUpscaleProcessing(onFinished: () -> Unit = {}) {
+        val engine = _uiState.value.selectedUpscaleEngine
+        val dims = _uiState.value.metadata.dimensionsLabel
+        tileProcessingJob?.cancel()
+        tileProcessingJob = viewModelScope.launch {
+            val totalTiles = if (engine == UpscaleEngine.OPENCV_FAST) 1 else 9
+            val stepDelayMs = when (engine) {
+                UpscaleEngine.OPENCV_FAST -> 250L
+                UpscaleEngine.REAL_ESRGAN_2X -> 220L
+                UpscaleEngine.REAL_ESRGAN_4X -> 340L
+            }
+
+            for (tile in 1..totalTiles) {
+                val elapsed = String.format(Locale.US, "%.1fs", (tile * stepDelayMs) / 1000f)
+                _uiState.update {
+                    it.copy(
+                        processingState = ProcessingState(
+                            isRunning = true,
+                            title = "Tiled Inference Active",
+                            engineName = engine.title,
+                            currentTile = tile,
+                            totalTiles = totalTiles,
+                            elapsedLabel = elapsed,
+                            description = "Running ${engine.title} across $dims px in memory-safe Vulkan tiles."
+                        )
+                    )
+                }
+                delay(stepDelayMs)
+            }
+
+            // Apply a subtle clarity/sharpen boost so the user sees feedback until ONNX models land.
+            val prev = _uiState.value.editParams
+            val boosted = prev.copy(
+                clarity = (prev.clarity + 8).coerceAtMost(100),
+                sharpen = (prev.sharpen + 18).coerceAtMost(100)
+            )
+            pushUndo(prev)
+            addSnapshot(
+                title = "Upscale: ${engine.title}",
+                subtitle = "${dims} • ${engine.scaleFactor}x preview applied",
+                params = boosted
+            )
+
+            _uiState.update {
+                it.copy(
+                    editParams = boosted,
+                    processingState = ProcessingState(isRunning = false),
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty()
+                )
+            }
+            _uiState.value.originalPreview?.let { recomputePreviewAndHistogram(it, boosted) }
+            onFinished()
+        }
+    }
+
+    fun cancelTiledProcessing() {
+        tileProcessingJob?.cancel()
+        _uiState.update { it.copy(processingState = ProcessingState(isRunning = false)) }
+    }
+
+    // --- PocketPal AI Local LLM Bridge ---
+
+    fun updatePromptDraft(prompt: String) {
+        _uiState.update { it.copy(promptDraft = prompt) }
+    }
+
+    fun updatePocketPalEndpoint(url: String) {
+        _uiState.update {
+            it.copy(
+                pocketPalState = it.pocketPalState.copy(endpointUrl = url, lastError = null)
+            )
+        }
+    }
+
+    fun pingPocketPal() {
+        val url = _uiState.value.pocketPalState.endpointUrl
+        _uiState.update {
+            it.copy(
+                pocketPalState = it.pocketPalState.copy(
+                    status = PocketPalConnectionStatus.CHECKING,
+                    lastError = null
+                )
+            )
+        }
+        viewModelScope.launch {
+            val result = pocketPalClient.ping(url)
+            _uiState.update { state ->
+                state.copy(
+                    pocketPalState = state.pocketPalState.copy(
+                        status = if (result.isConnected) {
+                            PocketPalConnectionStatus.CONNECTED
+                        } else {
+                            PocketPalConnectionStatus.OFFLINE
+                        },
+                        activeModelName = result.modelName ?: state.pocketPalState.activeModelName,
+                        lastLatencyLabel = "${result.latencyMs}ms",
+                        lastError = result.error
+                    )
+                )
+            }
+        }
+    }
+
+    fun submitAiPrompt(overridePrompt: String? = null) {
+        val prompt = (overridePrompt ?: _uiState.value.promptDraft).trim()
+        if (prompt.isEmpty()) return
+
+        val state = _uiState.value
+        _uiState.update {
+            it.copy(
+                promptDraft = prompt,
+                promptStatusMessage = "Analyzing tone curves via local LLM…",
+                pocketPalState = it.pocketPalState.copy(isGenerating = true, lastError = null)
+            )
+        }
+
+        viewModelScope.launch {
+            when (
+                val result = pocketPalClient.requestAdjustments(
+                    baseUrl = state.pocketPalState.endpointUrl,
+                    prompt = prompt,
+                    currentParams = state.editParams,
+                    modelName = state.pocketPalState.activeModelName
+                )
+            ) {
+                is PocketPalResult.Success -> {
+                    val latencyLabel = String.format(Locale.US, "%.1fs", result.latencyMs / 1000f)
+                    pushUndo(state.editParams)
+                    addSnapshot(
+                        title = "AI Prompt: ${prompt.take(28)}",
+                        subtitle = "${result.params.summaryLine()} • $latencyLabel",
+                        params = result.params
+                    )
+                    _uiState.update {
+                        it.copy(
+                            editParams = result.params,
+                            promptStatusMessage = "Applied via local LLM • $latencyLabel",
+                            showAiPromptSheet = false,
+                            pocketPalState = it.pocketPalState.copy(
+                                status = PocketPalConnectionStatus.CONNECTED,
+                                isGenerating = false,
+                                lastLatencyLabel = latencyLabel,
+                                lastError = null
+                            ),
+                            canUndo = undoStack.isNotEmpty(),
+                            canRedo = redoStack.isNotEmpty()
+                        )
+                    }
+                    _uiState.value.originalPreview?.let { recomputePreviewAndHistogram(it, result.params) }
+                }
+
+                is PocketPalResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            promptStatusMessage = result.message,
+                            showAiPromptSheet = false,
+                            showOfflineFallbackDialog = true,
+                            pocketPalState = it.pocketPalState.copy(
+                                status = PocketPalConnectionStatus.OFFLINE,
+                                isGenerating = false,
+                                lastError = result.message
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Export ---
+
+    fun updateExportFormat(format: ExportFormat) {
+        _uiState.update { it.copy(exportSettings = it.exportSettings.copy(format = format)) }
+    }
+
+    fun updateExportQuality(quality: Int) {
+        _uiState.update {
+            it.copy(exportSettings = it.exportSettings.copy(quality = quality.coerceIn(50, 100)))
+        }
+    }
+
+    fun toggleStripExif(enabled: Boolean) {
+        _uiState.update { it.copy(exportSettings = it.exportSettings.copy(stripExif = enabled)) }
+    }
+
+    fun toggleKeepSrgb(enabled: Boolean) {
+        _uiState.update { it.copy(exportSettings = it.exportSettings.copy(keepSrgb = enabled)) }
+    }
+
+    fun saveExportToDevice() {
+        val state = _uiState.value
+        val context = getApplication<Application>()
+        _uiState.update { it.copy(isExporting = true, exportFeedbackMessage = null) }
+
+        viewModelScope.launch {
+            val baseBitmap = ImagePreviewPipeline.decodeFullResBitmap(
+                context = context,
+                uri = state.selectedUri,
+                sampleDrawableRes = state.selectedSampleRes
+            ) ?: state.originalPreview
+
+            if (baseBitmap == null) {
+                _uiState.update {
+                    it.copy(isExporting = false, exportFeedbackMessage = "No image loaded to export.")
+                }
+                return@launch
+            }
+
+            val rendered = ImagePreviewPipeline.applyParams(baseBitmap, state.editParams)
+            val result = ExportManager.saveToDevice(
+                context = context,
+                bitmap = rendered,
+                metadata = state.metadata,
+                settings = state.exportSettings
+            )
+            if (rendered !== baseBitmap) rendered.recycle()
+            if (baseBitmap !== state.originalPreview) baseBitmap.recycle()
+
+            _uiState.update {
+                it.copy(
+                    isExporting = false,
+                    exportFeedbackMessage = if (result.success) {
+                        val exifNote = if (state.exportSettings.stripExif) "EXIF stripped" else "EXIF kept"
+                        "Saved to ${result.displayPath} ($exifNote)"
+                    } else {
+                        result.error ?: "Export failed."
+                    }
+                )
+            }
+        }
+    }
+
+    fun prepareShareIntent(onReady: (Intent) -> Unit) {
+        val state = _uiState.value
+        val context = getApplication<Application>()
+        _uiState.update { it.copy(isExporting = true, exportFeedbackMessage = null) }
+        viewModelScope.launch {
+            val baseBitmap = state.originalPreview
+            if (baseBitmap == null) {
+                _uiState.update { it.copy(isExporting = false) }
+                return@launch
+            }
+            val rendered = ImagePreviewPipeline.applyParams(baseBitmap, state.editParams)
+            val intent = ExportManager.createShareIntent(
+                context = context,
+                bitmap = rendered,
+                metadata = state.metadata,
+                settings = state.exportSettings
+            )
+            if (rendered !== baseBitmap) rendered.recycle()
+            _uiState.update { it.copy(isExporting = false) }
+            intent?.let(onReady)
+        }
+    }
+
+    // --- Settings ---
+
+    fun toggleGpuAcceleration(enabled: Boolean) {
+        _uiState.update { it.copy(gpuAccelerationEnabled = enabled) }
+    }
+
+    fun toggleTiledInference(enabled: Boolean) {
+        _uiState.update { it.copy(tiledInferenceEnabled = enabled) }
+    }
+
+    fun togglePreviewUnfoldedLayout(enabled: Boolean) {
+        _uiState.update { it.copy(previewUnfoldedLayout = enabled) }
+    }
+
+    private fun recomputePreviewAndHistogram(original: Bitmap, params: EditParams) {
+        previewJob?.cancel()
+        previewJob = viewModelScope.launch {
+            val adjusted = ImagePreviewPipeline.applyParams(original, params)
+            val histogram = ImagePreviewPipeline.computeHistogram(adjusted)
+            _uiState.update {
+                it.copy(
+                    adjustedPreview = adjusted,
+                    histogram = histogram
+                )
+            }
+        }
+    }
+
+    private fun currentTimeLabel(): String =
+        SimpleDateFormat("HH:mm", Locale.US).format(Date())
+}

@@ -1,0 +1,141 @@
+name: Android CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-test:
+    name: Lint & Unit Tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Cache Gradle packages and wrapper
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x ./gradlew
+
+      - name: Static code style check (ktlint / detekt / spotless)
+        run: |
+          echo "Optional style checks are not configured yet."
+          echo "To enable ktlintCheck, add id(\"org.jlleitschuh.gradle.ktlint\") to app/build.gradle.kts and uncomment:"
+          echo "  ./gradlew ktlintCheck --no-daemon"
+          # Uncomment once a style plugin is added to Gradle:
+          # ./gradlew ktlintCheck --no-daemon
+          # ./gradlew detekt --no-daemon
+          # ./gradlew spotlessCheck --no-daemon
+
+      - name: Run Android Lint
+        run: ./gradlew lintDebug --no-daemon
+
+      - name: Run Unit Tests
+        run: ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Upload Lint and Test Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-and-test-reports
+          path: "**/build/reports/**"
+          if-no-files-found: warn
+          retention-days: 14
+
+  build-debug-apk:
+    name: Build Debug APK
+    needs: lint-and-test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Cache Gradle packages and wrapper
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/libs.versions.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x ./gradlew
+
+      - name: Assemble Debug APK
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: prismforge-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish Nightly Debug Pre-Release
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: nightly-debug
+          name: PrismForge Nightly Debug
+          prerelease: true
+          make_latest: false
+          files: app/build/outputs/apk/debug/*.apk
+
+      - name: Generate QR Code for Nightly Debug APK
+        if: github.event_name != 'pull_request'
+        uses: snow-actions/qrcode@v2.0.0
+        with:
+          text: https://github.com/${{ github.repository }}/releases/download/nightly-debug/app-debug.apk
+          path: prismforge-debug-qr.png
+
+      - name: Upload QR Code Artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: prismforge-debug-qr
+          path: prismforge-debug-qr.png
+          if-no-files-found: error
+          retention-days: 7

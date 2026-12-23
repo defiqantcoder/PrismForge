@@ -1,0 +1,246 @@
+package com.prismforge.app.ui.navigation
+
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import com.prismforge.app.ui.screens.AiPromptSheet
+import com.prismforge.app.ui.screens.EditorScreen
+import com.prismforge.app.ui.screens.ExportSheet
+import com.prismforge.app.ui.screens.FoldableEditorScreen
+import com.prismforge.app.ui.screens.FullGalleryScreen
+import com.prismforge.app.ui.screens.HomeScreen
+import com.prismforge.app.ui.screens.PocketPalFallbackDialog
+import com.prismforge.app.ui.screens.SettingsScreen
+import com.prismforge.app.ui.screens.TiledProcessingOverlay
+import com.prismforge.app.ui.screens.UpscalePanel
+import com.prismforge.app.viewmodel.MainEditorViewModel
+
+object Routes {
+    const val HOME = "home"
+    const val FULL_GALLERY = "full_gallery"
+    const val EDITOR = "editor"
+    const val UPSCALE = "upscale"
+    const val SETTINGS = "settings"
+}
+
+@Composable
+fun PrismForgeNavHost(
+    widthSizeClass: WindowWidthSizeClass,
+    viewModel: MainEditorViewModel = viewModel()
+) {
+    val navController = rememberNavController()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    // Real Android Photo Picker (no broad storage permission required)
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.loadPickedUri(uri)
+            navController.navigate(Routes.EDITOR) {
+                launchSingleTop = true
+            }
+        }
+    }
+
+    val useExpandedFoldableLayout =
+        widthSizeClass == WindowWidthSizeClass.Expanded ||
+            widthSizeClass == WindowWidthSizeClass.Medium ||
+            uiState.previewUnfoldedLayout
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        NavHost(
+            navController = navController,
+            startDestination = Routes.HOME
+        ) {
+            composable(Routes.HOME) {
+                HomeScreen(
+                    recentPhotos = uiState.recentPhotos,
+                    onPickFromGallery = {
+                        photoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onOpenPhoto = { photo ->
+                        viewModel.loadGalleryPhoto(photo)
+                        navController.navigate(Routes.EDITOR) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onSeeAllClick = {
+                        navController.navigate(Routes.FULL_GALLERY)
+                    },
+                    onOpenSettings = {
+                        navController.navigate(Routes.SETTINGS)
+                    }
+                )
+            }
+
+            composable(Routes.FULL_GALLERY) {
+                FullGalleryScreen(
+                    photos = uiState.recentPhotos,
+                    onBack = { navController.popBackStack() },
+                    onOpenPhoto = { photo ->
+                        viewModel.loadGalleryPhoto(photo)
+                        navController.navigate(Routes.EDITOR) {
+                            launchSingleTop = true
+                        }
+                    }
+                )
+            }
+
+            composable(Routes.EDITOR) {
+                if (useExpandedFoldableLayout) {
+                    FoldableEditorScreen(
+                        uiState = uiState,
+                        onBack = { navController.popBackStack() },
+                        onCompareToggle = viewModel::toggleCompare,
+                        onUndo = viewModel::undo,
+                        onRedo = viewModel::redo,
+                        onOpenExport = { viewModel.setExportSheetVisible(true) },
+                        onSplitChange = viewModel::setSplitPosition,
+                        onTabSelect = viewModel::setActiveTab,
+                        onOpenUpscaleScreen = { navController.navigate(Routes.UPSCALE) },
+                        onAdjustSubTabChange = viewModel::setActiveAdjustSubTab,
+                        onParamChange = { transform -> viewModel.updateParams(transform) },
+                        onCommitStep = viewModel::commitEditStep,
+                        onToggleAutoFeature = viewModel::toggleAutoFeature,
+                        onResetAdjustments = viewModel::resetAdjustments,
+                        onSelectSnapshot = viewModel::selectSnapshot,
+                        onPromptChange = viewModel::updatePromptDraft,
+                        onApplyPrompt = { prompt -> viewModel.submitAiPrompt(prompt) }
+                    )
+                } else {
+                    EditorScreen(
+                        uiState = uiState,
+                        onBack = { navController.popBackStack() },
+                        onCompareToggle = viewModel::toggleCompare,
+                        onUndo = viewModel::undo,
+                        onRedo = viewModel::redo,
+                        onOpenExport = { viewModel.setExportSheetVisible(true) },
+                        onSplitChange = viewModel::setSplitPosition,
+                        onTabSelect = viewModel::setActiveTab,
+                        onOpenUpscaleScreen = { navController.navigate(Routes.UPSCALE) },
+                        onOpenAiPromptSheet = { viewModel.setAiPromptSheetVisible(true) },
+                        onAdjustSubTabChange = viewModel::setActiveAdjustSubTab,
+                        onParamChange = { transform -> viewModel.updateParams(transform) },
+                        onCommitStep = viewModel::commitEditStep,
+                        onToggleAutoFeature = viewModel::toggleAutoFeature,
+                        onResetAdjustments = viewModel::resetAdjustments,
+                        onSelectSnapshot = viewModel::selectSnapshot
+                    )
+                }
+            }
+
+            composable(Routes.UPSCALE) {
+                UpscalePanel(
+                    metadata = uiState.metadata,
+                    originalBitmap = uiState.originalPreview,
+                    adjustedBitmap = uiState.adjustedPreview,
+                    selectedEngine = uiState.selectedUpscaleEngine,
+                    onSelectEngine = viewModel::selectUpscaleEngine,
+                    onProcessClick = {
+                        viewModel.runUpscaleProcessing(
+                            onFinished = { navController.popBackStack() }
+                        )
+                    },
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(Routes.SETTINGS) {
+                SettingsScreen(
+                    pocketPalState = uiState.pocketPalState,
+                    localModels = uiState.localModels,
+                    gpuAccelerationEnabled = uiState.gpuAccelerationEnabled,
+                    tiledInferenceEnabled = uiState.tiledInferenceEnabled,
+                    stripExifByDefault = uiState.exportSettings.stripExif,
+                    previewUnfoldedLayout = uiState.previewUnfoldedLayout,
+                    onEndpointChange = viewModel::updatePocketPalEndpoint,
+                    onTestConnection = viewModel::pingPocketPal,
+                    onPreviewFallbackDialog = viewModel::showFallbackPreviewDialog,
+                    onGpuToggle = viewModel::toggleGpuAcceleration,
+                    onTiledToggle = viewModel::toggleTiledInference,
+                    onStripExifToggle = viewModel::toggleStripExif,
+                    onPreviewUnfoldedToggle = viewModel::togglePreviewUnfoldedLayout,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+        }
+
+        // Modal Bottom Sheet: Local AI Assistant (PocketPal Bridge)
+        if (uiState.showAiPromptSheet) {
+            AiPromptSheet(
+                promptDraft = uiState.promptDraft,
+                pocketPalState = uiState.pocketPalState,
+                statusMessage = uiState.promptStatusMessage,
+                onPromptChange = viewModel::updatePromptDraft,
+                onApplyPrompt = { prompt -> viewModel.submitAiPrompt(prompt) },
+                onDismiss = { viewModel.setAiPromptSheetVisible(false) }
+            )
+        }
+
+        // Modal Bottom Sheet: Export Photo
+        if (uiState.showExportSheet) {
+            ExportSheet(
+                metadata = uiState.metadata,
+                settings = uiState.exportSettings,
+                isExporting = uiState.isExporting,
+                feedbackMessage = uiState.exportFeedbackMessage,
+                onFormatChange = viewModel::updateExportFormat,
+                onQualityChange = viewModel::updateExportQuality,
+                onStripExifChange = viewModel::toggleStripExif,
+                onKeepSrgbChange = viewModel::toggleKeepSrgb,
+                onShareDirectly = {
+                    viewModel.prepareShareIntent { shareIntent ->
+                        context.startActivity(Intent.createChooser(shareIntent, "Share exported photo"))
+                    }
+                },
+                onSaveToDevice = viewModel::saveExportToDevice,
+                onDismiss = { viewModel.setExportSheetVisible(false) }
+            )
+        }
+
+        // Overlay: Tiled ONNX / LiteRT Inference Progress
+        TiledProcessingOverlay(
+            state = uiState.processingState,
+            onCancel = viewModel::cancelTiledProcessing
+        )
+
+        // Dialog: PocketPal Offline Fallback
+        if (uiState.showOfflineFallbackDialog) {
+            PocketPalFallbackDialog(
+                endpointUrl = uiState.pocketPalState.endpointUrl,
+                errorMessage = uiState.pocketPalState.lastError,
+                onUseOpenCvPreset = {
+                    viewModel.applyAutoEnhancePreset()
+                    viewModel.dismissFallbackDialog()
+                },
+                onLaunchPocketPal = {
+                    val launchIntent = context.packageManager.getLaunchIntentForPackage("com.pocketpalai")
+                    if (launchIntent != null) {
+                        context.startActivity(launchIntent)
+                    } else {
+                        navController.navigate(Routes.SETTINGS)
+                    }
+                    viewModel.dismissFallbackDialog()
+                },
+                onDismiss = viewModel::dismissFallbackDialog
+            )
+        }
+    }
+}

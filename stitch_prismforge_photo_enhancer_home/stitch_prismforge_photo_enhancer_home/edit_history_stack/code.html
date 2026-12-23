@@ -1,0 +1,265 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PrismForge — Edit History Stack</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'obsidian-bg': '#0D0E12',
+        'sheet-surface': '#14161F',
+        'card-surface': '#171921',
+        'violet-accent': '#7C3AED',
+        'card-border': '#2D313E',
+        'offline-dot': '#22C55E',
+        'primary': '#D2BBFF',
+        'on-primary': '#3F008E',
+        'primary-container': '#7C3AED',
+        'on-primary-container': '#EDE0FF',
+        'secondary': '#D2BBFF',
+        'on-secondary': '#3B1E6F',
+        'secondary-container': '#523787',
+        'on-secondary-container': '#C3A6FF',
+        'surface': '#0D0E12',
+        'surface-container-lowest': '#0C0E16',
+        'surface-container-low': '#14161D',
+        'surface-container': '#171921',
+        'surface-container-high': '#222530',
+        'surface-container-highest': '#2D313E',
+        'on-surface': '#E1E1ED',
+        'on-surface-variant': '#A8AAB8',
+        'outline': '#6E7282',
+        'outline-variant': '#2D313E',
+        'status-offline': '#4AE176',
+        'on-status-offline': '#003915',
+        'status-offline-container': '#005321',
+        'on-status-offline-container': '#6BFF8F',
+        'error': '#FFB4AB',
+        'on-error': '#690005',
+        'shadow': '#000000',
+        'scrim': '#000000',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'DEFAULT': '12px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'card-pad-sm': '12px',
+        'card-pad-md': '16px',
+        'card-pad-lg': '24px',
+      },
+      fontFamily: {
+        'display': ['"Wix Madefor Display"', 'sans-serif'],
+        'headline': ['"Wix Madefor Display"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Spline Sans Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '44px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.4px', fontWeight: '700' }],
+        'headline-md': ['22px', { lineHeight: '28px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'title-lg': ['20px', { lineHeight: '26px', letterSpacing: '-0.2px', fontWeight: '700' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-sm': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0.15px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.3px', fontWeight: '500' }],
+        'label-sm': ['12px', { lineHeight: '14px', letterSpacing: '0.3px', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '100ms',
+        'surface-enter': '200ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Wix+Madefor+Display:wght@700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Spline+Sans+Mono:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
+      display: inline-block; width: 1em; height: 1em; line-height: 1 !important;
+      box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+  </style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased">
+  <div class="min-h-[884px] w-full max-w-[390px] mx-auto bg-surface flex flex-col justify-between" data-stitch-vh="min-h-[884px]===min-h-screen">
+
+    <div>
+      <!-- Android Status Bar -->
+      <div class="flex items-center justify-between px-gutter-md pt-gutter-sm pb-gutter-xs text-on-surface" aria-label="Android status bar">
+        <span data-design-text-token="label-md" class="font-label text-label-md tabular-nums text-on-surface">9:41</span>
+        <div class="flex items-center gap-gutter-xs text-on-surface">
+          <span class="material-symbols-outlined text-[16px]" aria-label="Wi-Fi connected">wifi</span>
+          <span class="material-symbols-outlined text-[16px]" aria-label="Cellular signal">signal_cellular_alt</span>
+          <span class="material-symbols-outlined text-[16px]" aria-label="Battery full">battery_full</span>
+        </div>
+      </div>
+
+      <!-- Editor Top Bar -->
+      <header class="flex items-center justify-between gap-gutter-xs px-gutter-md py-gutter-sm border-b border-outline-variant">
+        <div class="flex items-center gap-gutter-xs min-w-0">
+          <button data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="Back to gallery" class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-on-surface hover:bg-surface-container-high">
+            <span class="material-symbols-outlined text-[20px]">arrow_back</span>
+          </button>
+          <div class="min-w-0 flex flex-col">
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface truncate">IMG_20261108_1422.RAW</span>
+            <span data-design-text-token="label-sm" class="font-mono text-label-sm text-on-surface-variant tabular-nums truncate">24mm • f/1.8 • ISO 80</span>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-0.5 shrink-0">
+          <button type="button" aria-label="Toggle split comparison" class="inline-flex h-7 w-7 items-center justify-center rounded-full text-primary bg-surface-container hover:bg-surface-container-high">
+            <span class="material-symbols-outlined text-[16px]">compare</span>
+          </button>
+          <button type="button" aria-label="Undo" class="inline-flex h-7 w-7 items-center justify-center rounded-full text-on-surface-variant hover:bg-surface-container-high">
+            <span class="material-symbols-outlined text-[16px]">undo</span>
+          </button>
+          <button type="button" aria-label="Redo" class="inline-flex h-7 w-7 items-center justify-center rounded-full text-on-surface-variant hover:bg-surface-container-high">
+            <span class="material-symbols-outlined text-[16px]">redo</span>
+          </button>
+          <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="ml-gutter-xs inline-flex items-center justify-center rounded-full bg-primary-container px-card-pad-sm py-gutter-xs font-label text-label-md text-on-primary-container hover:bg-violet-accent">
+            <span data-design-text-token="label-md">Export</span>
+          </button>
+        </div>
+      </header>
+    </div>
+
+    <main class="flex-1 flex flex-col gap-gutter-md px-gutter-md pt-gutter-sm pb-gutter-xs">
+      <!-- 4:5 Photo Canvas -->
+      <section aria-label="Photo preview canvas">
+        <div class="relative w-full aspect-[4/5] max-h-[250px] rounded-lg border border-outline-variant bg-surface-container-lowest overflow-hidden">
+          <img src="images/image_1.png" alt="Coastal cliffs at sunset" class="h-full w-full object-cover">
+          <img src="images/image_1.png" alt="Coastal cliffs before edits" class="absolute inset-0 h-full w-full object-cover brightness-75 contrast-90 saturate-50" style="clip-path: inset(0 50% 0 0);">
+          <div class="absolute inset-y-0 left-1/2 -translate-x-1/2 w-[1.5px] bg-on-surface/90 pointer-events-none flex items-center justify-center">
+            <div class="h-6 w-2.5 rounded-full bg-on-surface border border-surface"></div>
+          </div>
+          <span data-design-text-token="mono-sm" class="absolute top-gutter-sm left-gutter-sm rounded-sm bg-surface/80 border border-outline-variant px-gutter-sm py-gutter-xs font-mono text-mono-sm text-on-surface">BEFORE</span>
+          <span data-design-text-token="mono-sm" class="absolute top-gutter-sm left-[53%] rounded-sm bg-surface/80 border border-outline-variant px-gutter-sm py-gutter-xs font-mono text-mono-sm text-on-surface">AFTER</span>
+        </div>
+      </section>
+
+      <!-- Tool Navigation Tabs (History Active) -->
+      <nav aria-label="Editor tools" class="border-b border-outline-variant -mx-gutter-md px-gutter-md">
+        <div class="flex items-stretch justify-between gap-gutter-xs overflow-x-auto no-scrollbar" role="tablist">
+          <button type="button" role="tab" aria-selected="false" class="flex flex-col items-center gap-gutter-xs pb-gutter-sm px-gutter-xs border-b-2 border-transparent text-on-surface-variant shrink-0">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">auto_fix_high</span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm whitespace-nowrap">Auto Enhance</span>
+          </button>
+          <button type="button" role="tab" aria-selected="false" class="flex flex-col items-center gap-gutter-xs pb-gutter-sm px-gutter-xs border-b-2 border-transparent text-on-surface-variant shrink-0">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">tune</span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm whitespace-nowrap">Adjust</span>
+          </button>
+          <button type="button" role="tab" aria-selected="false" class="flex flex-col items-center gap-gutter-xs pb-gutter-sm px-gutter-xs border-b-2 border-transparent text-on-surface-variant shrink-0">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">edit_note</span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm whitespace-nowrap">AI Prompt</span>
+          </button>
+          <button type="button" role="tab" aria-selected="false" class="flex flex-col items-center gap-gutter-xs pb-gutter-sm px-gutter-xs border-b-2 border-transparent text-on-surface-variant shrink-0">
+            <span class="material-symbols-outlined text-[18px]" aria-hidden="true">hd</span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm whitespace-nowrap">Upscale</span>
+          </button>
+          <button type="button" role="tab" aria-selected="true" class="flex flex-col items-center gap-gutter-xs pb-gutter-sm px-gutter-xs border-b-2 border-violet-accent text-on-surface shrink-0">
+            <span class="material-symbols-outlined text-[18px] text-primary" aria-hidden="true">history</span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm whitespace-nowrap">History</span>
+          </button>
+        </div>
+      </nav>
+
+      <!-- Non-Destructive EditParams Stack -->
+      <section aria-label="Non-destructive edit history" class="flex flex-col gap-gutter-sm">
+        <div class="flex items-center justify-between">
+          <h2 data-design-text-token="title-sm" class="font-title text-title-sm text-on-surface">EditParams Stack</h2>
+          <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums">4 snapshots</span>
+        </div>
+
+        <div class="flex flex-col gap-gutter-sm">
+          <!-- Current Snapshot -->
+          <button type="button" class="w-full rounded-lg border-2 border-violet-accent bg-surface-container p-card-pad-sm flex items-center justify-between gap-gutter-sm text-left">
+            <div class="flex flex-col gap-0.5 min-w-0">
+              <span data-design-text-token="title-sm" class="font-title text-title-sm text-on-surface truncate">AI Prompt: Golden sunset &amp; rocks</span>
+              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-primary tabular-nums truncate">exposure +0.35 • shadows +28 • 0.3s</span>
+            </div>
+            <span class="material-symbols-outlined text-[18px] text-primary shrink-0" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">check_circle</span>
+          </button>
+
+          <!-- Snapshot 2 -->
+          <button type="button" class="w-full rounded-lg border border-outline-variant bg-surface-container p-card-pad-sm flex items-center justify-between gap-gutter-sm text-left hover:bg-surface-container-high">
+            <div class="flex flex-col gap-0.5 min-w-0">
+              <span data-design-text-token="title-sm" class="font-title text-title-sm text-on-surface truncate">Manual Adjust: Light</span>
+              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums truncate">highlights -15 • contrast +8 • clarity +12</span>
+            </div>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums shrink-0">14:24</span>
+          </button>
+
+          <!-- Snapshot 3 -->
+          <button type="button" class="w-full rounded-lg border border-outline-variant bg-surface-container p-card-pad-sm flex items-center justify-between gap-gutter-sm text-left hover:bg-surface-container-high">
+            <div class="flex flex-col gap-0.5 min-w-0">
+              <span data-design-text-token="title-sm" class="font-title text-title-sm text-on-surface truncate">Auto Enhance (CIELAB CLAHE)</span>
+              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums truncate">strength +68 • dehaze +15 • skin-safe</span>
+            </div>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums shrink-0">14:23</span>
+          </button>
+
+          <!-- Base RAW -->
+          <button type="button" class="w-full rounded-lg border border-outline-variant bg-surface-container-low p-card-pad-sm flex items-center justify-between gap-gutter-sm text-left hover:bg-surface-container">
+            <div class="flex flex-col gap-0.5 min-w-0">
+              <span data-design-text-token="title-sm" class="font-title text-title-sm text-on-surface-variant truncate">Original RAW Import</span>
+              <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums truncate">4032×5040 • unmodified source</span>
+            </div>
+            <span data-design-text-token="mono-sm" class="font-mono text-mono-sm text-on-surface-variant tabular-nums shrink-0">14:22</span>
+          </button>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Strip + Android Gesture Bar -->
+    <footer class="px-gutter-md pt-gutter-xs pb-gutter-xs flex flex-col gap-gutter-sm border-t border-outline-variant bg-surface">
+      <div class="flex items-center justify-between pt-gutter-xs">
+        <button type="button" class="rounded-full px-gutter-md py-gutter-sm font-label text-label-lg text-on-surface-variant hover:bg-surface-container hover:text-on-surface">
+          <span data-design-text-token="label-lg">Revert to Original</span>
+        </button>
+        <button data-component-id="button-primary" data-component-type="button" data-component-variant="primary" type="button" class="inline-flex items-center justify-center rounded-full bg-primary-container px-gutter-lg py-gutter-sm font-label text-label-lg text-on-primary-container hover:bg-violet-accent">
+          <span data-design-text-token="label-lg">Done</span>
+        </button>
+      </div>
+      <div class="flex items-center justify-center py-gutter-xs" aria-label="Android gesture navigation">
+        <div class="h-1 w-28 rounded-full bg-on-surface-variant/40"></div>
+      </div>
+    </footer>
+
+  </div>
+
+
+</body></html>
