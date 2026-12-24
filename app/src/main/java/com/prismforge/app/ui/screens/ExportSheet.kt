@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material3.CircularProgressIndicator
@@ -25,10 +26,16 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -42,12 +49,15 @@ import com.prismforge.app.ui.components.PrismPrimaryButton
 import com.prismforge.app.ui.theme.CardBorder
 import com.prismforge.app.ui.theme.CardSurface
 import com.prismforge.app.ui.theme.MonoSm
+import com.prismforge.app.ui.theme.ObsidianBg
 import com.prismforge.app.ui.theme.OfflineDot
 import com.prismforge.app.ui.theme.OnPrimaryContainer
 import com.prismforge.app.ui.theme.OnSurface
 import com.prismforge.app.ui.theme.OnSurfaceVariant
+import com.prismforge.app.ui.theme.Primary
 import com.prismforge.app.ui.theme.PrimaryContainer
 import com.prismforge.app.ui.theme.SheetSurface
+import com.prismforge.app.ui.theme.VioletAccent
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -63,9 +73,12 @@ fun ExportSheet(
     onKeepSrgbChange: (Boolean) -> Unit,
     onShareDirectly: () -> Unit,
     onSaveToDevice: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    recipeFeedbackMessage: String? = null,
+    onSaveAsRecipe: (String) -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var recipeNameDraft by remember { mutableStateOf("") }
     val estSizeMb = ExportManager.estimateFileSizeMb(metadata, settings)
     val estSizeLabel = ExportManager.formatEstimatedSize(estSizeMb)
 
@@ -288,6 +301,65 @@ fun ExportSheet(
                         )
                     }
                 }
+            }
+
+            // Save Reusable Local Recipe (EditParams + optional active .cube LUT + thumbnails)
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = CardSurface,
+                border = BorderStroke(1.dp, CardBorder)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.BookmarkAdd,
+                        contentDescription = null,
+                        tint = Primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    OutlinedTextField(
+                        value = recipeNameDraft,
+                        onValueChange = { recipeNameDraft = it },
+                        singleLine = true,
+                        placeholder = { Text("Save as recipe…", color = OnSurfaceVariant) },
+                        textStyle = MonoSm.copy(color = OnSurface),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = ObsidianBg,
+                            unfocusedContainerColor = ObsidianBg,
+                            focusedBorderColor = VioletAccent,
+                            unfocusedBorderColor = CardBorder,
+                            focusedTextColor = OnSurface,
+                            unfocusedTextColor = OnSurface
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            onSaveAsRecipe(recipeNameDraft)
+                            recipeNameDraft = ""
+                        },
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, CardBorder),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text("Save", style = MaterialTheme.typography.labelMedium, color = OnSurface)
+                    }
+                }
+            }
+
+            if (!recipeFeedbackMessage.isNullOrBlank()) {
+                Text(
+                    text = recipeFeedbackMessage,
+                    style = MonoSm,
+                    color = OfflineDot
+                )
             }
 
             if (feedbackMessage != null) {

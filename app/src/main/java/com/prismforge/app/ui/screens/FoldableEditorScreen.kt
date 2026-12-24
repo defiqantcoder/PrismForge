@@ -45,6 +45,8 @@ import com.prismforge.app.model.EditParams
 import com.prismforge.app.model.EditSnapshot
 import com.prismforge.app.model.EditorTab
 import com.prismforge.app.model.EmbeddedLlmStatus
+import com.prismforge.app.pipeline.EditRecipe
+import com.prismforge.app.pipeline.SavedLutInfo
 import com.prismforge.app.ui.components.BeforeAfterCanvas
 import com.prismforge.app.ui.components.ConnectedStatusPill
 import com.prismforge.app.ui.components.PrismPrimaryButton
@@ -87,6 +89,13 @@ fun FoldableEditorScreen(
     onPromptChange: (String) -> Unit,
     onApplyPrompt: (String) -> Unit,
     onDownloadLlm: () -> Unit = {},
+    onToggleStageBypass: () -> Unit = {},
+    onSaveRecipe: (String) -> Unit = {},
+    onApplyRecipe: (EditRecipe) -> Unit = {},
+    onDeleteRecipe: (String) -> Unit = {},
+    onImportCubeLut: () -> Unit = {},
+    onSelectLut: (SavedLutInfo?) -> Unit = {},
+    onLutIntensityChange: (Int) -> Unit = {},
     onDismissModelError: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -370,7 +379,9 @@ fun FoldableEditorScreen(
                                     },
                                     onCommitStep = onCommitStep,
                                     onToggleFeature = onToggleAutoFeature,
-                                    useGrid = true
+                                    useGrid = true,
+                                    bypassClaheAndModels = uiState.bypassClaheAndModels,
+                                    onToggleStageBypass = onToggleStageBypass
                                 )
                             }
 
@@ -383,7 +394,18 @@ fun FoldableEditorScreen(
                                     onCommitStep = onCommitStep,
                                     onReset = onResetAdjustments,
                                     onDone = { onTabSelect(EditorTab.AUTO_ENHANCE) },
-                                    showFooterButtons = true
+                                    showFooterButtons = true,
+                                    savedRecipes = uiState.savedRecipes,
+                                    savedLuts = uiState.savedLuts,
+                                    activeLutInfo = uiState.activeLutInfo,
+                                    activeLutIntensity = uiState.activeLutIntensity,
+                                    recipeFeedbackMessage = uiState.recipeFeedbackMessage,
+                                    onSaveRecipe = onSaveRecipe,
+                                    onApplyRecipe = onApplyRecipe,
+                                    onDeleteRecipe = onDeleteRecipe,
+                                    onImportCubeLut = onImportCubeLut,
+                                    onSelectLut = onSelectLut,
+                                    onLutIntensityChange = onLutIntensityChange
                                 )
                             }
 

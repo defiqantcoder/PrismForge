@@ -37,6 +37,8 @@ import com.prismforge.app.model.UpscaleEngine
 import com.prismforge.app.pipeline.CielabClaheEnhancer
 import com.prismforge.app.pipeline.ColorEnhancer
 import com.prismforge.app.pipeline.ColorMatrixEnhancer
+import com.prismforge.app.pipeline.CubeLut
+import com.prismforge.app.pipeline.EditRecipe
 import com.prismforge.app.pipeline.EmbeddedLlmEngine
 import com.prismforge.app.pipeline.EmbeddedLlmResult
 import com.prismforge.app.pipeline.EnhanceTelemetry
@@ -44,9 +46,11 @@ import com.prismforge.app.pipeline.ExportManager
 import com.prismforge.app.pipeline.ImagePreviewPipeline
 import com.prismforge.app.pipeline.LiteRtZeroDceRunner
 import com.prismforge.app.pipeline.LocalModelRegistry
+import com.prismforge.app.pipeline.LutRecipeStore
 import com.prismforge.app.pipeline.OnnxNafnetDenoiser
 import com.prismforge.app.pipeline.OnnxSessionCache
 import com.prismforge.app.pipeline.OnnxTiledUpscaler
+import com.prismforge.app.pipeline.SavedLutInfo
 import com.prismforge.app.pipeline.TileProcessor
 import com.prismforge.app.pipeline.TiledSharpenUpscaler
 import kotlinx.coroutines.Dispatchers
@@ -128,7 +132,17 @@ data class EditorUiState(
 
     // Active engine telemetry & crash protection
     val activeEngineStatus: ActiveEngineStatus = ActiveEngineStatus(),
-    val lastCrashLog: String? = null
+    val lastCrashLog: String? = null,
+
+    // Pipeline stage isolation (A/B: Raw Sliders Only vs Full Pipeline)
+    val bypassClaheAndModels: Boolean = false,
+
+    // Local preset recipes & 3D .cube LUTs (filesDir/recipes/)
+    val savedRecipes: List<EditRecipe> = emptyList(),
+    val savedLuts: List<SavedLutInfo> = emptyList(),
+    val activeLutInfo: SavedLutInfo? = null,
+    val activeLutIntensity: Int = 100,
+    val recipeFeedbackMessage: String? = null
 )
 
 class MainEditorViewModel(application: Application) : AndroidViewModel(application) {
@@ -140,6 +154,8 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
     private val hfTokenStore = HfTokenStore(application)
     private val hfModelClient = HuggingFaceModelClient()
     private val historyStore = HistoryStore(java.io.File(application.filesDir, HistoryStore.DIR_NAME))
+    private val recipeStore = LutRecipeStore(java.io.File(application.filesDir, LutRecipeStore.DIR_NAME))
+    private var activeCubeLut: CubeLut? = null
     private val preferencesRepository = UserPreferencesRepository(application)
     private var activePhotoId: String = SampleGallery.items.first().id
     private var modelDownloadJob: Job? = null
@@ -235,6 +251,15 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
 
+        // Load saved local recipes & .cube LUTs off the main thread.
+        viewModelScope.launch(Dispatchers.IO) {
+            val recipes = recipeStore.loadRecipes()
+            val luts = recipeStore.listCubeLuts()
+            _uiState.update { state ->
+                state.copy(savedRecipes = recipes, savedLuts = luts)
+            }
+        }
+
         val initialPhoto = combinedRecent.first()
         loadGalleryPhoto(initialPhoto)
     }
@@ -288,8 +313,21 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 )
             }
 
-            // Match default ON autoEnhanceToggles so imported photos immediately show BEFORE/AFTER contrast.
-            val initialParams = EditParams.AutoEnhancePreset
+            // Default new gallery imports to EditParams.Default when autoEnhanceToggles are all off;
+            // otherwise build a restrained baseline matching only the enabled toggles.
+            val toggles = _uiState.value.autoEnhanceToggles
+            val anyToggleOn = toggles.shadowRecovery || toggles.dehaze || toggles.colorPop || toggles.denoise
+            val initialParams = if (!anyToggleOn) {
+                EditParams.Default
+            } else {
+                val base = EditParams.AutoEnhancePreset
+                base.copy(
+                    shadows = if (toggles.shadowRecovery) base.shadows else 0,
+                    dehaze = if (toggles.dehaze) base.dehaze else 0,
+                    vibrance = if (toggles.colorPop) base.vibrance else 0,
+                    denoise = if (toggles.denoise) base.denoise else 0
+                )
+            }
             resetStacksWithInitialSnapshots(metadata, initialParams)
             persistCurrentSnapshots()
             _uiState.update { state ->
@@ -557,6 +595,180 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
             )
         }
         _uiState.value.originalPreview?.let { recomputePreviewAndHistogram(it, _uiState.value.editParams) }
+    }
+
+    fun toggleStageBypass() {
+        val nextBypass = !_uiState.value.bypassClaheAndModels
+        _uiState.update { state ->
+            state.copy(
+                bypassClaheAndModels = nextBypass,
+                activeEngineStatus = if (nextBypass) {
+                    state.activeEngineStatus.copy(
+                        colorEngineLabel = "Raw Sliders Only",
+                        denoiseEngineLabel = "Bypassed",
+                        lastCompletedLabel = null
+                    )
+                } else {
+                    computeBaselineEngineStatus(state.gpuAccelerationEnabled)
+                }
+            )
+        }
+        _uiState.value.originalPreview?.let { recomputePreviewAndHistogram(it, _uiState.value.editParams) }
+    }
+
+    // --- Local Preset Recipes & 3D .cube LUTs (Zero LLM) ---
+
+    fun saveCurrentRecipe(rawName: String) {
+        val state = _uiState.value
+        val beforeBmp = state.originalPreview
+        val afterBmp = state.adjustedPreview
+        val lutInfo = state.activeLutInfo
+        val lutIntensity = state.activeLutIntensity
+        viewModelScope.launch(Dispatchers.IO) {
+            val beforeBytes = beforeBmp?.takeIf { !it.isRecycled }?.let { LutRecipeStore.encodeThumbnailJpeg(it) }
+            val afterBytes = afterBmp?.takeIf { !it.isRecycled }?.let { LutRecipeStore.encodeThumbnailJpeg(it) }
+            val saved = recipeStore.saveRecipe(
+                name = rawName,
+                params = state.editParams,
+                beforeThumbBytes = beforeBytes,
+                afterThumbBytes = afterBytes,
+                lutFileName = lutInfo?.fileName,
+                lutTitle = lutInfo?.title,
+                lutIntensity = lutIntensity
+            )
+            val refreshed = recipeStore.loadRecipes()
+            _uiState.update {
+                it.copy(
+                    savedRecipes = refreshed,
+                    recipeFeedbackMessage = "Saved recipe \"${saved.name}\""
+                )
+            }
+        }
+    }
+
+    fun applyRecipe(recipe: EditRecipe) {
+        val current = _uiState.value.editParams
+        pushUndo(current)
+        viewModelScope.launch {
+            val loadedLut = recipe.lutFileName?.let { fileName ->
+                withContext(Dispatchers.IO) { recipeStore.loadCubeLut(fileName) }
+            }
+            activeCubeLut = loadedLut
+            val lutInfo = if (loadedLut != null && recipe.lutFileName != null) {
+                SavedLutInfo(recipe.lutFileName, loadedLut.title, loadedLut.size)
+            } else {
+                null
+            }
+            addSnapshot(
+                title = "Recipe: ${recipe.name}",
+                subtitle = buildString {
+                    append(recipe.params.summaryLine())
+                    if (lutInfo != null) append(" • LUT ${lutInfo.title} ${recipe.lutIntensity}%")
+                },
+                params = recipe.params
+            )
+            _uiState.update {
+                it.copy(
+                    editParams = recipe.params,
+                    activeLutInfo = lutInfo,
+                    activeLutIntensity = recipe.lutIntensity,
+                    recipeFeedbackMessage = "Applied recipe \"${recipe.name}\"",
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty()
+                )
+            }
+            _uiState.value.originalPreview?.let { recomputePreviewAndHistogram(it, recipe.params) }
+        }
+    }
+
+    fun deleteRecipe(recipeId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            recipeStore.deleteRecipe(recipeId)
+            val refreshed = recipeStore.loadRecipes()
+            _uiState.update {
+                it.copy(
+                    savedRecipes = refreshed,
+                    recipeFeedbackMessage = "Deleted recipe."
+                )
+            }
+        }
+    }
+
+    fun importCubeLutFromUri(uri: Uri) {
+        val context = getApplication<Application>()
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val displayName = context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                        val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+                    } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "imported.cube"
+
+                    val text = context.contentResolver.openInputStream(uri)?.use { stream ->
+                        stream.bufferedReader(Charsets.UTF_8).readText()
+                    } ?: error("Could not read selected .cube file.")
+
+                    recipeStore.saveCubeLut(displayName, text).getOrThrow()
+                }
+            }
+
+            result.fold(
+                onSuccess = { (info, lut) ->
+                    activeCubeLut = lut
+                    val refreshedLuts = withContext(Dispatchers.IO) { recipeStore.listCubeLuts() }
+                    _uiState.update {
+                        it.copy(
+                            savedLuts = refreshedLuts,
+                            activeLutInfo = info,
+                            activeLutIntensity = 100,
+                            recipeFeedbackMessage = "Loaded LUT \"${info.title}\" (${info.size}³)"
+                        )
+                    }
+                    _uiState.value.originalPreview?.let {
+                        recomputePreviewAndHistogram(it, _uiState.value.editParams)
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(recipeFeedbackMessage = err.message ?: "Failed to parse .cube LUT.")
+                    }
+                }
+            )
+        }
+    }
+
+    fun selectSavedLut(info: SavedLutInfo?) {
+        if (info == null) {
+            activeCubeLut = null
+            _uiState.update { it.copy(activeLutInfo = null, recipeFeedbackMessage = "Cleared 3D LUT.") }
+            _uiState.value.originalPreview?.let { recomputePreviewAndHistogram(it, _uiState.value.editParams) }
+            return
+        }
+        viewModelScope.launch {
+            val lut = withContext(Dispatchers.IO) { recipeStore.loadCubeLut(info.fileName) }
+            if (lut != null) {
+                activeCubeLut = lut
+                _uiState.update {
+                    it.copy(
+                        activeLutInfo = info,
+                        recipeFeedbackMessage = "Applied LUT \"${info.title}\""
+                    )
+                }
+                _uiState.value.originalPreview?.let { recomputePreviewAndHistogram(it, _uiState.value.editParams) }
+            }
+        }
+    }
+
+    fun updateLutIntensity(intensity: Int) {
+        val clamped = intensity.coerceIn(0, 100)
+        _uiState.update { it.copy(activeLutIntensity = clamped) }
+        _uiState.value.originalPreview?.let {
+            recomputePreviewAndHistogram(it, _uiState.value.editParams, isInteractive = true)
+        }
+    }
+
+    fun clearRecipeFeedback() {
+        _uiState.update { it.copy(recipeFeedbackMessage = null) }
     }
 
     fun resetAdjustments() {
@@ -1009,10 +1221,15 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
             }
 
             val rendered = if (usingUpscaled && !upscaledFromOriginal) {
-                baseBitmap
+                applyActiveLutIfSet(baseBitmap)
             } else {
                 withContext(Dispatchers.Default) {
-                    colorEnhancer.enhance(baseBitmap, state.editParams)
+                    val base = if (state.bypassClaheAndModels) {
+                        fallbackMatrixEnhancer.enhance(baseBitmap, state.editParams)
+                    } else {
+                        colorEnhancer.enhance(baseBitmap, state.editParams)
+                    }
+                    applyActiveLutIfSet(base)
                 }
             }
             val result = ExportManager.saveToDevice(
@@ -1049,7 +1266,12 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 return@launch
             }
             val rendered = withContext(Dispatchers.Default) {
-                colorEnhancer.enhance(baseBitmap, state.editParams)
+                val base = if (state.bypassClaheAndModels) {
+                    fallbackMatrixEnhancer.enhance(baseBitmap, state.editParams)
+                } else {
+                    colorEnhancer.enhance(baseBitmap, state.editParams)
+                }
+                applyActiveLutIfSet(base)
             }
             val intent = ExportManager.createShareIntent(
                 context = context,
@@ -1625,9 +1847,9 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                     ?: capBitmapEdge(original, INTERACTIVE_PREVIEW_EDGE_PX).also {
                         interactivePreviewBase = it
                     }
-                val rendered = if (useFastColorMatrixFirst) {
+                val rendered = if (useFastColorMatrixFirst || _uiState.value.bypassClaheAndModels) {
                     withContext(Dispatchers.Default) {
-                        fallbackMatrixEnhancer.enhance(dragInput, params)
+                        applyActiveLutIfSet(fallbackMatrixEnhancer.enhance(dragInput, params))
                     }
                 } else {
                     runFullPreviewPass(dragInput, params, updateDuration = true)
@@ -1663,12 +1885,11 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
 
     private suspend fun runSettledPreview(original: Bitmap, params: EditParams) {
         val safeInput = capBitmapEdge(original, MAX_PREVIEW_EDGE_PX)
-        val taskLabel = if (params.denoise > 0 && nafnetDenoiser.hasInstalledWeights()) {
-            "Enhancing with NAFNet…"
-        } else if (params.enhancementStrength > 0 && zeroDceRunner.hasInstalledWeights()) {
-            "Enhancing with Zero-DCE…"
-        } else {
-            "Enhancing photo…"
+        val taskLabel = when {
+            _uiState.value.bypassClaheAndModels -> "Raw sliders preview…"
+            params.denoise > 0 && nafnetDenoiser.hasInstalledWeights() -> "Enhancing with NAFNet…"
+            params.enhancementStrength > 0 && zeroDceRunner.hasInstalledWeights() -> "Enhancing with Zero-DCE…"
+            else -> "Enhancing photo…"
         }
         _uiState.update {
             it.copy(
@@ -1690,10 +1911,11 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         val elapsedMs = System.currentTimeMillis() - startMs
         val histogram = ImagePreviewPipeline.computeHistogram(freshAdjusted)
         _uiState.update {
-            val activeName = if (params.denoise > 0 && it.activeEngineStatus.denoiseEngineLabel.contains("NAFNet")) {
-                it.activeEngineStatus.denoiseEngineLabel
-            } else {
-                it.activeEngineStatus.colorEngineLabel.replace(" Fallback", "")
+            val activeName = when {
+                it.bypassClaheAndModels -> "Raw Sliders Only"
+                params.denoise > 0 && it.activeEngineStatus.denoiseEngineLabel.contains("NAFNet") ->
+                    it.activeEngineStatus.denoiseEngineLabel
+                else -> it.activeEngineStatus.colorEngineLabel.replace(" Fallback", "")
             }
             it.copy(
                 adjustedPreview = freshAdjusted,
@@ -1708,6 +1930,17 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    private fun applyActiveLutIfSet(input: Bitmap): Bitmap {
+        val lut = activeCubeLut ?: return input
+        val intensity = _uiState.value.activeLutIntensity
+        if (intensity <= 0) return input
+        val out = lut.applyToBitmap(input, intensity)
+        if (out !== input && input !== _uiState.value.originalPreview && input !== fullResUpscaled) {
+            input.recycle()
+        }
+        return out
+    }
+
     private suspend fun runFullPreviewPass(
         safeInput: Bitmap,
         params: EditParams,
@@ -1715,26 +1948,31 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
     ): Bitmap = withContext(Dispatchers.Default) {
         previewMutex.withLock {
             val passStart = System.currentTimeMillis()
-            val out = try {
-                colorEnhancer.enhance(safeInput, params)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: OutOfMemoryError) {
-                System.gc()
-                val msg = "Low memory during CIELAB pass — fell back to ColorMatrix preview."
-                CrashLogStore.recordError(getApplication(), "PreviewOOM", e)
-                recordModelFallbackError(msg)
+            val bypass = _uiState.value.bypassClaheAndModels
+            val base = if (bypass) {
                 fallbackMatrixEnhancer.enhance(safeInput, params)
-            } catch (t: Throwable) {
-                val msg = "Enhancer fallback: ${t.javaClass.simpleName}: ${t.message}"
-                CrashLogStore.recordError(getApplication(), "PreviewError", t)
-                recordModelFallbackError(msg)
-                fallbackMatrixEnhancer.enhance(safeInput, params)
+            } else {
+                try {
+                    colorEnhancer.enhance(safeInput, params)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: OutOfMemoryError) {
+                    System.gc()
+                    val msg = "Low memory during CIELAB pass — fell back to ColorMatrix preview."
+                    CrashLogStore.recordError(getApplication(), "PreviewOOM", e)
+                    recordModelFallbackError(msg)
+                    fallbackMatrixEnhancer.enhance(safeInput, params)
+                } catch (t: Throwable) {
+                    val msg = "Enhancer fallback: ${t.javaClass.simpleName}: ${t.message}"
+                    CrashLogStore.recordError(getApplication(), "PreviewError", t)
+                    recordModelFallbackError(msg)
+                    fallbackMatrixEnhancer.enhance(safeInput, params)
+                }
             }
-            if (updateDuration) {
+            if (updateDuration && !bypass) {
                 lastCielabDurationMs = System.currentTimeMillis() - passStart
             }
-            out
+            applyActiveLutIfSet(base)
         }
     }
 

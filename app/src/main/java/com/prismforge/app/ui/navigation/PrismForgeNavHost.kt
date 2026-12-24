@@ -78,6 +78,15 @@ fun PrismForgeNavHost(
         }
     }
 
+    // Offline 3D .cube LUT importer (copied into filesDir/recipes/luts/)
+    val lutPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importCubeLutFromUri(uri)
+        }
+    }
+
     val useExpandedFoldableLayout =
         widthSizeClass == WindowWidthSizeClass.Expanded ||
             widthSizeClass == WindowWidthSizeClass.Medium ||
@@ -145,6 +154,13 @@ fun PrismForgeNavHost(
                         onPromptChange = viewModel::updatePromptDraft,
                         onApplyPrompt = { prompt -> viewModel.submitAiPrompt(prompt) },
                         onDownloadLlm = { viewModel.openHfBrowserForSlot("prompt_llm") },
+                        onToggleStageBypass = viewModel::toggleStageBypass,
+                        onSaveRecipe = viewModel::saveCurrentRecipe,
+                        onApplyRecipe = viewModel::applyRecipe,
+                        onDeleteRecipe = viewModel::deleteRecipe,
+                        onImportCubeLut = { lutPickerLauncher.launch(arrayOf("*/*")) },
+                        onSelectLut = viewModel::selectSavedLut,
+                        onLutIntensityChange = viewModel::updateLutIntensity,
                         onDismissModelError = viewModel::dismissModelError
                     )
                 } else {
@@ -165,6 +181,13 @@ fun PrismForgeNavHost(
                         onToggleAutoFeature = viewModel::toggleAutoFeature,
                         onResetAdjustments = viewModel::resetAdjustments,
                         onSelectSnapshot = viewModel::selectSnapshot,
+                        onToggleStageBypass = viewModel::toggleStageBypass,
+                        onSaveRecipe = viewModel::saveCurrentRecipe,
+                        onApplyRecipe = viewModel::applyRecipe,
+                        onDeleteRecipe = viewModel::deleteRecipe,
+                        onImportCubeLut = { lutPickerLauncher.launch(arrayOf("*/*")) },
+                        onSelectLut = viewModel::selectSavedLut,
+                        onLutIntensityChange = viewModel::updateLutIntensity,
                         onDismissModelError = viewModel::dismissModelError
                     )
                 }
@@ -281,7 +304,9 @@ fun PrismForgeNavHost(
                     }
                 },
                 onSaveToDevice = viewModel::saveExportToDevice,
-                onDismiss = { viewModel.setExportSheetVisible(false) }
+                onDismiss = { viewModel.setExportSheetVisible(false) },
+                recipeFeedbackMessage = uiState.recipeFeedbackMessage,
+                onSaveAsRecipe = viewModel::saveCurrentRecipe
             )
         }
 

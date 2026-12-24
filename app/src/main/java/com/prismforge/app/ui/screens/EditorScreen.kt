@@ -56,6 +56,8 @@ import com.prismforge.app.model.AutoEnhanceToggles
 import com.prismforge.app.model.EditParams
 import com.prismforge.app.model.EditSnapshot
 import com.prismforge.app.model.EditorTab
+import com.prismforge.app.pipeline.EditRecipe
+import com.prismforge.app.pipeline.SavedLutInfo
 import com.prismforge.app.ui.components.BeforeAfterCanvas
 import com.prismforge.app.ui.components.ObsidianToggle
 import com.prismforge.app.ui.components.PrecisionSlider
@@ -91,6 +93,13 @@ fun EditorScreen(
     onToggleAutoFeature: (String) -> Unit,
     onResetAdjustments: () -> Unit,
     onSelectSnapshot: (EditSnapshot) -> Unit,
+    onToggleStageBypass: () -> Unit = {},
+    onSaveRecipe: (String) -> Unit = {},
+    onApplyRecipe: (EditRecipe) -> Unit = {},
+    onDeleteRecipe: (String) -> Unit = {},
+    onImportCubeLut: () -> Unit = {},
+    onSelectLut: (SavedLutInfo?) -> Unit = {},
+    onLutIntensityChange: (Int) -> Unit = {},
     onDismissModelError: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -332,7 +341,9 @@ fun EditorScreen(
                             }
                         },
                         onCommitStep = onCommitStep,
-                        onToggleFeature = onToggleAutoFeature
+                        onToggleFeature = onToggleAutoFeature,
+                        bypassClaheAndModels = uiState.bypassClaheAndModels,
+                        onToggleStageBypass = onToggleStageBypass
                     )
                 }
 
@@ -345,7 +356,18 @@ fun EditorScreen(
                         onCommitStep = onCommitStep,
                         onReset = onResetAdjustments,
                         onDone = { onTabSelect(EditorTab.AUTO_ENHANCE) },
-                        showFooterButtons = true
+                        showFooterButtons = true,
+                        savedRecipes = uiState.savedRecipes,
+                        savedLuts = uiState.savedLuts,
+                        activeLutInfo = uiState.activeLutInfo,
+                        activeLutIntensity = uiState.activeLutIntensity,
+                        recipeFeedbackMessage = uiState.recipeFeedbackMessage,
+                        onSaveRecipe = onSaveRecipe,
+                        onApplyRecipe = onApplyRecipe,
+                        onDeleteRecipe = onDeleteRecipe,
+                        onImportCubeLut = onImportCubeLut,
+                        onSelectLut = onSelectLut,
+                        onLutIntensityChange = onLutIntensityChange
                     )
                 }
 
@@ -481,11 +503,39 @@ internal fun AutoEnhancePanel(
     onStrengthChange: (Int) -> Unit,
     onCommitStep: (String, EditParams) -> Unit,
     onToggleFeature: (String) -> Unit,
-    useGrid: Boolean = false
+    useGrid: Boolean = false,
+    bypassClaheAndModels: Boolean = false,
+    onToggleStageBypass: () -> Unit = {}
 ) {
     var dragStartParams by remember { mutableStateOf<EditParams?>(null) }
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // A/B Stage Bypass chip: isolate Raw Sliders Only vs Full Pipeline (CIELAB / Zero-DCE / NAFNet)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Pipeline Mode",
+                style = MaterialTheme.typography.labelMedium,
+                color = OnSurfaceVariant
+            )
+            Surface(
+                onClick = onToggleStageBypass,
+                shape = CircleShape,
+                color = if (bypassClaheAndModels) VioletAccent.copy(alpha = 0.2f) else CardSurface,
+                border = BorderStroke(1.dp, if (bypassClaheAndModels) VioletAccent else CardBorder)
+            ) {
+                Text(
+                    text = if (bypassClaheAndModels) "Raw Sliders Only" else "Full Pipeline",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (bypassClaheAndModels) Primary else OnSurface,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                )
+            }
+        }
+
         PrecisionSlider(
             label = "Enhancement Strength",
             valueText = "+${params.enhancementStrength}",

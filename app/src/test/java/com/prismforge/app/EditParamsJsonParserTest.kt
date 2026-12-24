@@ -45,6 +45,18 @@ class EditParamsJsonParserTest {
         assertEquals(EditParams.AutoEnhancePreset.dehaze, parsed.dehaze)
         assertEquals(EditParams.AutoEnhancePreset.enhancementStrength, parsed.enhancementStrength)
     }
+
+    @Test
+    fun `system prompt includes restrained text-only few-shot examples`() {
+        val prompt = EditParamsJsonParser.SYSTEM_PROMPT.lowercase()
+        assertTrue(prompt.contains("low-light"))
+        assertTrue(prompt.contains("haze"))
+        assertTrue(prompt.contains("portrait"))
+        assertTrue(EditParamsJsonParser.parseEditParamsJson(
+            """{"exposure": 0.25, "highlights": -16, "shadows": 18, "contrast": 14, "clarity": 8, "warmth": 4, "dehaze": 10, "denoise": 22, "enhancementStrength": 45}""",
+            EditParams.Default
+        ) != null)
+    }
 }
 
 class LocalPromptHeuristicsTest {
