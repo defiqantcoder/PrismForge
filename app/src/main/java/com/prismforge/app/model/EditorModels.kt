@@ -194,8 +194,8 @@ data class LocalModelInfo(
 
 @Immutable
 data class ActiveEngineStatus(
-    val colorEngineLabel: String = "CIELAB CLAHE Fallback",
-    val denoiseEngineLabel: String = "Bilateral Fallback",
+    val colorEngineLabel: String = "ColorMatrix",
+    val denoiseEngineLabel: String = "Raw Sliders",
     val upscaleEngineLabel: String = "OpenCV Sharpen Fallback",
     val hardwareLabel: String = "CPU",
     val isInferenceRunning: Boolean = false,
@@ -207,6 +207,7 @@ data class ActiveEngineStatus(
     fun summaryPillText(): String = when {
         isInferenceRunning && !activeTaskLabel.isNullOrBlank() -> activeTaskLabel
         lastCompletedLabel != null && lastInferenceMs > 0L -> "Done in ${lastInferenceMs}ms • $lastCompletedLabel"
+        colorEngineLabel == "ColorMatrix" -> "Active: ColorMatrix • Raw Sliders"
         else -> {
             val shortColor = colorEngineLabel.replace(" Fallback", "")
             val shortDenoise = denoiseEngineLabel.replace(" Fallback", "")

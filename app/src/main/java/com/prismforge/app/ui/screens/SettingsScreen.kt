@@ -78,6 +78,7 @@ fun SettingsScreen(
     tiledInferenceEnabled: Boolean,
     stripExifByDefault: Boolean,
     previewUnfoldedLayout: Boolean,
+    fullPipelineEnabled: Boolean = false,
     hfTokenSet: Boolean,
     hfTokenMasked: String,
     hfTokenStatus: String,
@@ -103,6 +104,7 @@ fun SettingsScreen(
     onTiledToggle: (Boolean) -> Unit,
     onStripExifToggle: (Boolean) -> Unit,
     onPreviewUnfoldedToggle: (Boolean) -> Unit,
+    onFullPipelineToggle: (Boolean) -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -574,6 +576,13 @@ fun SettingsScreen(
                             subtitle = "Removes GPS, serial, and timestamps",
                             checked = stripExifByDefault,
                             onCheckedChange = onStripExifToggle
+                        )
+                        HorizontalDivider(color = CardBorder, thickness = 1.dp)
+                        SettingsToggleRow(
+                            title = "Full Pipeline (Opt-In CLAHE / AI Models)",
+                            subtitle = "Off = Raw Sliders Only (ColorMatrix) by default",
+                            checked = fullPipelineEnabled,
+                            onCheckedChange = onFullPipelineToggle
                         )
                         HorizontalDivider(color = CardBorder, thickness = 1.dp)
                         SettingsToggleRow(

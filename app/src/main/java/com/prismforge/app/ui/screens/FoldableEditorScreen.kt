@@ -339,9 +339,9 @@ fun FoldableEditorScreen(
                             HorizontalDivider(color = CardBorder, thickness = 1.dp)
                         }
 
-                        // Tool Content
+                        // Tool Content (Auto Enhance and AI Prompt are strictly mutually exclusive)
                         when (uiState.activeTab) {
-                            EditorTab.AUTO_ENHANCE, EditorTab.AI_PROMPT -> {
+                            EditorTab.AUTO_ENHANCE -> {
                                 AutoEnhancePanel(
                                     params = uiState.editParams,
                                     toggles = uiState.autoEnhanceToggles,
@@ -383,6 +383,31 @@ fun FoldableEditorScreen(
                                     bypassClaheAndModels = uiState.bypassClaheAndModels,
                                     onToggleStageBypass = onToggleStageBypass
                                 )
+                            }
+
+                            EditorTab.AI_PROMPT -> {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = CardSurface,
+                                    border = BorderStroke(1.dp, CardBorder)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "AI Prompt Mode",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = OnSurface
+                                        )
+                                        Text(
+                                            text = "Describe your edit below to adjust sliders directly without running Auto Enhance first.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = OnSurfaceVariant
+                                        )
+                                    }
+                                }
                             }
 
                             EditorTab.ADJUST -> {

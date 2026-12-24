@@ -218,6 +218,7 @@ fun PrismForgeNavHost(
                     tiledInferenceEnabled = uiState.tiledInferenceEnabled,
                     stripExifByDefault = uiState.exportSettings.stripExif,
                     previewUnfoldedLayout = uiState.previewUnfoldedLayout,
+                    fullPipelineEnabled = !uiState.bypassClaheAndModels,
                     hfTokenSet = uiState.hfTokenSet,
                     hfTokenMasked = uiState.hfTokenMasked,
                     hfTokenStatus = uiState.hfTokenStatus,
@@ -246,6 +247,7 @@ fun PrismForgeNavHost(
                     onTiledToggle = viewModel::toggleTiledInference,
                     onStripExifToggle = viewModel::toggleStripExif,
                     onPreviewUnfoldedToggle = viewModel::togglePreviewUnfoldedLayout,
+                    onFullPipelineToggle = { viewModel.toggleStageBypass() },
                     onBack = { navController.popBackStack() }
                 )
             }
@@ -271,8 +273,8 @@ fun PrismForgeNavHost(
             )
         }
 
-        // Modal Bottom Sheet: Built-In AI Assistant (LiteRT-LM / Heuristics)
-        if (uiState.showAiPromptSheet) {
+        // Modal Bottom Sheet: Built-In AI Assistant (exclusive AI_PROMPT mode)
+        if (uiState.activeTab == com.prismforge.app.model.EditorTab.AI_PROMPT && uiState.showAiPromptSheet) {
             AiPromptSheet(
                 promptDraft = uiState.promptDraft,
                 llmState = uiState.llmState,

@@ -85,6 +85,7 @@ data class EditorUiState(
     val compareEnabled: Boolean = true,
     val showHistogram: Boolean = true,
     val activeTab: EditorTab = EditorTab.AUTO_ENHANCE,
+    val lastNonAiTab: EditorTab = EditorTab.AUTO_ENHANCE,
     val activeAdjustSubTab: AdjustSubTab = AdjustSubTab.LIGHT,
 
     // Undo / Redo + named snapshots
@@ -134,8 +135,8 @@ data class EditorUiState(
     val activeEngineStatus: ActiveEngineStatus = ActiveEngineStatus(),
     val lastCrashLog: String? = null,
 
-    // Pipeline stage isolation (A/B: Raw Sliders Only vs Full Pipeline)
-    val bypassClaheAndModels: Boolean = false,
+    // Pipeline stage isolation (default: Raw Sliders Only / ColorMatrix; Full Pipeline is opt-in)
+    val bypassClaheAndModels: Boolean = true,
 
     // Local preset recipes & 3D .cube LUTs (filesDir/recipes/)
     val savedRecipes: List<EditRecipe> = emptyList(),
@@ -225,7 +226,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 hfTokenMasked = maskedHfToken,
                 hfTokenStatus = if (hasSavedHfToken) "Saved" else "Not Set",
                 lastCrashLog = lastCrash,
-                activeEngineStatus = computeBaselineEngineStatus(gpuEnabled = true)
+                activeEngineStatus = computeBaselineEngineStatus(gpuEnabled = true, rawSlidersOnly = true)
             )
         }
 
@@ -313,21 +314,8 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 )
             }
 
-            // Default new gallery imports to EditParams.Default when autoEnhanceToggles are all off;
-            // otherwise build a restrained baseline matching only the enabled toggles.
-            val toggles = _uiState.value.autoEnhanceToggles
-            val anyToggleOn = toggles.shadowRecovery || toggles.dehaze || toggles.colorPop || toggles.denoise
-            val initialParams = if (!anyToggleOn) {
-                EditParams.Default
-            } else {
-                val base = EditParams.AutoEnhancePreset
-                base.copy(
-                    shadows = if (toggles.shadowRecovery) base.shadows else 0,
-                    dehaze = if (toggles.dehaze) base.dehaze else 0,
-                    vibrance = if (toggles.colorPop) base.vibrance else 0,
-                    denoise = if (toggles.denoise) base.denoise else 0
-                )
-            }
+            // Keep Auto Enhance strictly opt-in: new gallery imports start from a clean EditParams.Default baseline.
+            val initialParams = EditParams.Default
             resetStacksWithInitialSnapshots(metadata, initialParams)
             persistCurrentSnapshots()
             _uiState.update { state ->
@@ -405,11 +393,8 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 activeSnap.params
             } else {
-                val defaults = if (photo.id == "sample_coast") {
-                    EditParams.AutoEnhancePreset
-                } else {
-                    EditParams.AutoEnhancePreset.copy(enhancementStrength = 52)
-                }
+                // Keep Auto Enhance strictly opt-in when opening photos without saved edit history.
+                val defaults = EditParams.Default
                 resetStacksWithInitialSnapshots(metadata, defaults)
                 defaults
             }
@@ -602,15 +587,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { state ->
             state.copy(
                 bypassClaheAndModels = nextBypass,
-                activeEngineStatus = if (nextBypass) {
-                    state.activeEngineStatus.copy(
-                        colorEngineLabel = "Raw Sliders Only",
-                        denoiseEngineLabel = "Bypassed",
-                        lastCompletedLabel = null
-                    )
-                } else {
-                    computeBaselineEngineStatus(state.gpuAccelerationEnabled)
-                }
+                activeEngineStatus = computeBaselineEngineStatus(state.gpuAccelerationEnabled, nextBypass)
             )
         }
         _uiState.value.originalPreview?.let { recomputePreviewAndHistogram(it, _uiState.value.editParams) }
@@ -883,11 +860,22 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun setActiveTab(tab: EditorTab) {
+        // Strictly separate AI Prompt mode from Auto Enhance: entering AI_PROMPT never triggers Auto Enhance.
         _uiState.update { state ->
-            state.copy(
-                activeTab = tab,
-                showAiPromptSheet = tab == EditorTab.AI_PROMPT
-            )
+            if (tab == EditorTab.AI_PROMPT) {
+                val prior = if (state.activeTab != EditorTab.AI_PROMPT) state.activeTab else state.lastNonAiTab
+                state.copy(
+                    activeTab = EditorTab.AI_PROMPT,
+                    lastNonAiTab = prior,
+                    showAiPromptSheet = true
+                )
+            } else {
+                state.copy(
+                    activeTab = tab,
+                    lastNonAiTab = tab,
+                    showAiPromptSheet = false
+                )
+            }
         }
     }
 
@@ -897,14 +885,24 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
 
     fun setAiPromptSheetVisible(visible: Boolean) {
         _uiState.update { state ->
-            state.copy(
-                showAiPromptSheet = visible,
-                activeTab = if (!visible && state.activeTab == EditorTab.AI_PROMPT) {
-                    EditorTab.AUTO_ENHANCE
-                } else {
-                    state.activeTab
-                }
-            )
+            if (visible) {
+                val prior = if (state.activeTab != EditorTab.AI_PROMPT) state.activeTab else state.lastNonAiTab
+                state.copy(
+                    activeTab = EditorTab.AI_PROMPT,
+                    lastNonAiTab = prior,
+                    showAiPromptSheet = true
+                )
+            } else {
+                // Close sheet and restore the exact prior non-AI tab without mutating editParams.
+                state.copy(
+                    showAiPromptSheet = false,
+                    activeTab = if (state.activeTab == EditorTab.AI_PROMPT) {
+                        state.lastNonAiTab
+                    } else {
+                        state.activeTab
+                    }
+                )
+            }
         }
     }
 
@@ -1124,6 +1122,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                             editParams = result.params,
                             promptStatusMessage = statusNote,
                             showAiPromptSheet = false,
+                            activeTab = it.lastNonAiTab,
                             llmState = it.llmState.copy(
                                 status = if (probe.modelInstalled) EmbeddedLlmStatus.READY else EmbeddedLlmStatus.NOT_INSTALLED,
                                 activeModelName = probe.modelName,
@@ -1153,6 +1152,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                             editParams = result.params,
                             promptStatusMessage = "Heuristics fallback used ($latencyLabel)",
                             showAiPromptSheet = false,
+                            activeTab = it.lastNonAiTab,
                             llmState = it.llmState.copy(
                                 status = EmbeddedLlmStatus.ERROR,
                                 backendLabel = "Heuristics",
@@ -1691,7 +1691,10 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                             activeDownloadModelId = null,
                             hfDownloadProgress = 0f,
                             hfDownloadBytesLabel = "",
-                            activeEngineStatus = computeBaselineEngineStatus(it.gpuAccelerationEnabled),
+                            activeEngineStatus = computeBaselineEngineStatus(
+                                gpuEnabled = it.gpuAccelerationEnabled,
+                                rawSlidersOnly = it.bypassClaheAndModels
+                            ),
                             modelImportFeedback = successMsg,
                             hfBrowserState = it.hfBrowserState.copy(
                                 downloadError = null,
@@ -1798,14 +1801,25 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    private fun computeBaselineEngineStatus(gpuEnabled: Boolean): ActiveEngineStatus {
-        val color = if (zeroDceRunner.hasInstalledWeights()) "Zero-DCE LiteRT" else "CIELAB CLAHE Fallback"
-        val denoise = if (nafnetDenoiser.hasInstalledWeights()) "NAFNet ONNX" else "Bilateral Fallback"
+    private fun computeBaselineEngineStatus(
+        gpuEnabled: Boolean,
+        rawSlidersOnly: Boolean = _uiState.value.bypassClaheAndModels
+    ): ActiveEngineStatus {
         val upscale = if (LocalModelRegistry.resolvePrivateModelFile(getApplication(), "realesrgan_fast_x2.onnx") != null) {
             "Real-ESRGAN v3 ONNX"
         } else {
             "OpenCV Sharpen Fallback"
         }
+        if (rawSlidersOnly) {
+            return ActiveEngineStatus(
+                colorEngineLabel = "ColorMatrix",
+                denoiseEngineLabel = "Raw Sliders",
+                upscaleEngineLabel = upscale,
+                hardwareLabel = if (gpuEnabled) "GPU" else "CPU"
+            )
+        }
+        val color = if (zeroDceRunner.hasInstalledWeights()) "Zero-DCE LiteRT" else "CIELAB CLAHE Fallback"
+        val denoise = if (nafnetDenoiser.hasInstalledWeights()) "NAFNet ONNX" else "Bilateral Fallback"
         return ActiveEngineStatus(
             colorEngineLabel = color,
             denoiseEngineLabel = denoise,
@@ -1886,7 +1900,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
     private suspend fun runSettledPreview(original: Bitmap, params: EditParams) {
         val safeInput = capBitmapEdge(original, MAX_PREVIEW_EDGE_PX)
         val taskLabel = when {
-            _uiState.value.bypassClaheAndModels -> "Raw sliders preview…"
+            _uiState.value.bypassClaheAndModels -> "ColorMatrix preview…"
             params.denoise > 0 && nafnetDenoiser.hasInstalledWeights() -> "Enhancing with NAFNet…"
             params.enhancementStrength > 0 && zeroDceRunner.hasInstalledWeights() -> "Enhancing with Zero-DCE…"
             else -> "Enhancing photo…"
@@ -1912,7 +1926,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         val histogram = ImagePreviewPipeline.computeHistogram(freshAdjusted)
         _uiState.update {
             val activeName = when {
-                it.bypassClaheAndModels -> "Raw Sliders Only"
+                it.bypassClaheAndModels -> "ColorMatrix"
                 params.denoise > 0 && it.activeEngineStatus.denoiseEngineLabel.contains("NAFNet") ->
                     it.activeEngineStatus.denoiseEngineLabel
                 else -> it.activeEngineStatus.colorEngineLabel.replace(" Fallback", "")
