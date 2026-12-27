@@ -231,3 +231,52 @@ data class ProcessingState(
     val percent: Int
         get() = (progress * 100f).toInt()
 }
+
+enum class BatchEditMode(val label: String) {
+    AUTO_ENHANCE("Auto Enhance"),
+    CURRENT_EDITS("Current Edits"),
+    RECIPE("Saved Recipe")
+}
+
+enum class BatchItemStatus {
+    PENDING,
+    PROCESSING,
+    DONE,
+    FAILED
+}
+
+@Immutable
+data class BatchPhotoItem(
+    val id: String,
+    val fileName: String,
+    val uri: Uri? = null,
+    val sampleDrawableRes: Int? = null,
+    val width: Int = 4032,
+    val height: Int = 3024,
+    val formatBadge: String = "JPG",
+    val status: BatchItemStatus = BatchItemStatus.PENDING,
+    val outputPath: String? = null,
+    val error: String? = null
+)
+
+@Immutable
+data class BatchEditState(
+    val items: List<BatchPhotoItem> = emptyList(),
+    val mode: BatchEditMode = BatchEditMode.AUTO_ENHANCE,
+    val autoEnhanceStrength: Int = EditParams.STARTUP_AUTO_ENHANCE_STRENGTH,
+    val selectedRecipeId: String? = null,
+    val isRunning: Boolean = false,
+    val currentIndex: Int = 0,
+    val completedCount: Int = 0,
+    val failedCount: Int = 0,
+    val summaryMessage: String? = null
+) {
+    val totalCount: Int
+        get() = items.size
+
+    val processedCount: Int
+        get() = completedCount + failedCount
+
+    val progress: Float
+        get() = if (totalCount <= 0) 0f else (processedCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f)
+}

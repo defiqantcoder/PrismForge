@@ -21,6 +21,10 @@ import com.prismforge.app.data.UserPreferencesRepository
 import com.prismforge.app.model.ActiveEngineStatus
 import com.prismforge.app.model.AdjustSubTab
 import com.prismforge.app.model.AutoEnhanceToggles
+import com.prismforge.app.model.BatchEditMode
+import com.prismforge.app.model.BatchEditState
+import com.prismforge.app.model.BatchItemStatus
+import com.prismforge.app.model.BatchPhotoItem
 import com.prismforge.app.model.EditParams
 import com.prismforge.app.model.EditSnapshot
 import com.prismforge.app.model.EditorTab
@@ -79,7 +83,7 @@ data class EditorUiState(
     val recentPhotos: List<GalleryPhoto> = SampleGallery.items,
 
     // Non-destructive edit state
-    val editParams: EditParams = EditParams.AutoEnhancePreset,
+    val editParams: EditParams = EditParams.StartupAutoEnhance,
     val autoEnhanceToggles: AutoEnhanceToggles = AutoEnhanceToggles(),
     val splitPosition: Float = 0.5f,
     val compareEnabled: Boolean = true,
@@ -143,7 +147,10 @@ data class EditorUiState(
     val savedLuts: List<SavedLutInfo> = emptyList(),
     val activeLutInfo: SavedLutInfo? = null,
     val activeLutIntensity: Int = 100,
-    val recipeFeedbackMessage: String? = null
+    val recipeFeedbackMessage: String? = null,
+
+    // Batch editing queue & progress
+    val batchEditState: BatchEditState = BatchEditState()
 )
 
 class MainEditorViewModel(application: Application) : AndroidViewModel(application) {
@@ -189,6 +196,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
     @Volatile
     private var lastCielabDurationMs: Long = 0L
     private var tileProcessingJob: Job? = null
+    private var batchEditJob: Job? = null
 
     private val _uiState = MutableStateFlow(EditorUiState())
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
@@ -393,8 +401,8 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 activeSnap.params
             } else {
-                // Keep Auto Enhance strictly opt-in when opening photos without saved edit history.
-                val defaults = EditParams.Default
+                // Start with Auto Enhance at 75% on startup / new photos without saved edit history.
+                val defaults = EditParams.StartupAutoEnhance
                 resetStacksWithInitialSnapshots(metadata, defaults)
                 defaults
             }
@@ -435,31 +443,17 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
             undoStack.addLast(EditParams.Default)
             listOf(
                 EditSnapshot(
-                    id = "snap_ai_demo",
-                    title = "AI Prompt: Golden sunset & rocks",
-                    subtitle = "${activeParams.summaryLine()} • 0.3s",
+                    id = UUID.randomUUID().toString(),
+                    title = "Auto Enhance (${activeParams.enhancementStrength}%)",
+                    subtitle = activeParams.summaryLine(),
                     timestamp = currentTimeLabel(),
                     params = activeParams
                 ),
                 EditSnapshot(
-                    id = "snap_light_demo",
-                    title = "Manual Adjust: Light",
-                    subtitle = "highlights -15 • contrast +8 • clarity +12",
-                    timestamp = "14:24",
-                    params = activeParams.copy(warmth = 0, dehaze = 0, denoise = 0)
-                ),
-                EditSnapshot(
-                    id = "snap_auto_demo",
-                    title = "Auto Enhance (CIELAB CLAHE)",
-                    subtitle = "strength +68 • dehaze +15 • skin-safe",
-                    timestamp = "14:23",
-                    params = EditParams.AutoEnhancePreset
-                ),
-                EditSnapshot(
-                    id = "snap_orig_demo",
-                    title = "Original RAW Import",
+                    id = UUID.randomUUID().toString(),
+                    title = "Original Import",
                     subtitle = "${metadata.dimensionsLabel} • unmodified source",
-                    timestamp = "14:22",
+                    timestamp = currentTimeLabel(),
                     params = EditParams.Default
                 )
             )
@@ -1993,10 +1987,308 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
     private fun currentTimeLabel(): String =
         SimpleDateFormat("HH:mm", Locale.US).format(Date())
 
+    // --- Batch Edit & Export ---
+
+    fun addBatchUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val context = getApplication<Application>()
+        viewModelScope.launch {
+            val newItems = withContext(Dispatchers.IO) {
+                uris.mapNotNull { uri ->
+                    val metadata = runCatching { ExifUtils.readMetadata(context, uri, 4032, 3024) }
+                        .getOrNull() ?: return@mapNotNull null
+                    BatchPhotoItem(
+                        id = "uri_${uri}",
+                        fileName = metadata.fileName,
+                        uri = uri,
+                        width = metadata.width,
+                        height = metadata.height,
+                        formatBadge = metadata.formatLabel.take(4)
+                    )
+                }
+            }
+            _uiState.update { state ->
+                val existingIds = state.batchEditState.items.map { it.id }.toSet()
+                val appended = newItems.filterNot { it.id in existingIds }
+                state.copy(
+                    batchEditState = state.batchEditState.copy(
+                        items = state.batchEditState.items + appended,
+                        summaryMessage = null
+                    )
+                )
+            }
+        }
+    }
+
+    fun addBatchGalleryPhotos(photos: List<GalleryPhoto>) {
+        if (photos.isEmpty()) return
+        _uiState.update { state ->
+            val existingIds = state.batchEditState.items.map { it.id }.toSet()
+            val appended = photos
+                .filterNot { it.id in existingIds }
+                .map { photo ->
+                    BatchPhotoItem(
+                        id = photo.id,
+                        fileName = photo.fileName,
+                        uri = photo.uri,
+                        sampleDrawableRes = photo.sampleDrawableRes,
+                        width = photo.width,
+                        height = photo.height,
+                        formatBadge = photo.formatBadge
+                    )
+                }
+            state.copy(
+                batchEditState = state.batchEditState.copy(
+                    items = state.batchEditState.items + appended,
+                    summaryMessage = null
+                )
+            )
+        }
+    }
+
+    fun removeBatchItem(id: String) {
+        _uiState.update { state ->
+            if (state.batchEditState.isRunning) return@update state
+            state.copy(
+                batchEditState = state.batchEditState.copy(
+                    items = state.batchEditState.items.filterNot { it.id == id },
+                    summaryMessage = null
+                )
+            )
+        }
+    }
+
+    fun clearBatchItems() {
+        _uiState.update { state ->
+            if (state.batchEditState.isRunning) return@update state
+            state.copy(
+                batchEditState = state.batchEditState.copy(
+                    items = emptyList(),
+                    completedCount = 0,
+                    failedCount = 0,
+                    currentIndex = 0,
+                    summaryMessage = null
+                )
+            )
+        }
+    }
+
+    fun setBatchEditMode(mode: BatchEditMode) {
+        _uiState.update { state ->
+            val defaultRecipeId = if (mode == BatchEditMode.RECIPE) {
+                state.batchEditState.selectedRecipeId ?: state.savedRecipes.firstOrNull()?.id
+            } else {
+                state.batchEditState.selectedRecipeId
+            }
+            state.copy(
+                batchEditState = state.batchEditState.copy(
+                    mode = mode,
+                    selectedRecipeId = defaultRecipeId,
+                    summaryMessage = null
+                )
+            )
+        }
+    }
+
+    fun setBatchAutoEnhanceStrength(strength: Int) {
+        _uiState.update { state ->
+            state.copy(
+                batchEditState = state.batchEditState.copy(
+                    autoEnhanceStrength = strength.coerceIn(0, 100),
+                    summaryMessage = null
+                )
+            )
+        }
+    }
+
+    fun selectBatchRecipe(recipeId: String?) {
+        _uiState.update { state ->
+            state.copy(
+                batchEditState = state.batchEditState.copy(
+                    selectedRecipeId = recipeId,
+                    summaryMessage = null
+                )
+            )
+        }
+    }
+
+    fun runBatchEdit() {
+        val initialState = _uiState.value
+        val batch = initialState.batchEditState
+        if (batch.isRunning || batch.items.isEmpty()) return
+
+        val context = getApplication<Application>()
+        val selectedRecipe = if (batch.mode == BatchEditMode.RECIPE) {
+            initialState.savedRecipes.firstOrNull { it.id == batch.selectedRecipeId }
+        } else {
+            null
+        }
+        val paramsToApply: EditParams = when (batch.mode) {
+            BatchEditMode.AUTO_ENHANCE -> EditParams.autoEnhanceAtStrength(batch.autoEnhanceStrength)
+            BatchEditMode.CURRENT_EDITS -> initialState.editParams
+            BatchEditMode.RECIPE -> selectedRecipe?.params ?: EditParams.autoEnhanceAtStrength(batch.autoEnhanceStrength)
+        }
+        val exportSettings = initialState.exportSettings
+        val bypass = initialState.bypassClaheAndModels
+
+        batchEditJob?.cancel()
+        batchEditJob = viewModelScope.launch {
+            val resetItems = batch.items.map {
+                it.copy(status = BatchItemStatus.PENDING, outputPath = null, error = null)
+            }
+            _uiState.update {
+                it.copy(
+                    batchEditState = it.batchEditState.copy(
+                        items = resetItems,
+                        isRunning = true,
+                        currentIndex = 0,
+                        completedCount = 0,
+                        failedCount = 0,
+                        summaryMessage = null
+                    )
+                )
+            }
+
+            val recipeLut = selectedRecipe?.lutFileName?.let { fileName ->
+                withContext(Dispatchers.IO) { recipeStore.loadCubeLut(fileName) }
+            }
+            val lutToApply = if (batch.mode == BatchEditMode.RECIPE) recipeLut else activeCubeLut
+            val lutIntensity = if (batch.mode == BatchEditMode.RECIPE) {
+                selectedRecipe?.lutIntensity ?: 100
+            } else {
+                initialState.activeLutIntensity
+            }
+
+            var completed = 0
+            var failed = 0
+
+            for (index in resetItems.indices) {
+                val item = resetItems[index]
+                _uiState.update { state ->
+                    val updatedItems = state.batchEditState.items.toMutableList()
+                    if (index in updatedItems.indices) {
+                        updatedItems[index] = updatedItems[index].copy(status = BatchItemStatus.PROCESSING)
+                    }
+                    state.copy(
+                        batchEditState = state.batchEditState.copy(
+                            items = updatedItems,
+                            currentIndex = index
+                        )
+                    )
+                }
+
+                val itemOutcome = withContext(Dispatchers.Default) {
+                    val baseBitmap = ImagePreviewPipeline.decodeFullResBitmap(
+                        context = context,
+                        uri = item.uri,
+                        sampleDrawableRes = item.sampleDrawableRes
+                    )
+                    if (baseBitmap == null) {
+                        return@withContext com.prismforge.app.pipeline.ExportResult(
+                            success = false,
+                            error = "Could not decode photo."
+                        )
+                    }
+                    var enhanced: Bitmap? = null
+                    var finalBitmap: Bitmap? = null
+                    try {
+                        enhanced = if (bypass) {
+                            fallbackMatrixEnhancer.enhance(baseBitmap, paramsToApply)
+                        } else {
+                            colorEnhancer.enhance(baseBitmap, paramsToApply)
+                        }
+                        finalBitmap = if (lutToApply != null && lutIntensity > 0) {
+                            lutToApply.applyToBitmap(enhanced, lutIntensity)
+                        } else {
+                            enhanced
+                        }
+                        val meta = PhotoMetadata(
+                            fileName = item.fileName,
+                            width = finalBitmap.width,
+                            height = finalBitmap.height,
+                            formatLabel = item.formatBadge
+                        )
+                        ExportManager.saveToDevice(
+                            context = context,
+                            bitmap = finalBitmap,
+                            metadata = meta,
+                            settings = exportSettings
+                        )
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        CrashLogStore.recordError(context, "BatchEdit", t)
+                        com.prismforge.app.pipeline.ExportResult(
+                            success = false,
+                            error = t.message ?: "Processing failed."
+                        )
+                    } finally {
+                        if (finalBitmap != null && finalBitmap !== enhanced && finalBitmap !== baseBitmap && !finalBitmap.isRecycled) {
+                            finalBitmap.recycle()
+                        }
+                        if (enhanced != null && enhanced !== baseBitmap && !enhanced.isRecycled) {
+                            enhanced.recycle()
+                        }
+                        if (!baseBitmap.isRecycled) {
+                            baseBitmap.recycle()
+                        }
+                    }
+                }
+
+                if (itemOutcome.success) completed++ else failed++
+
+                _uiState.update { state ->
+                    val updatedItems = state.batchEditState.items.toMutableList()
+                    if (index in updatedItems.indices) {
+                        updatedItems[index] = updatedItems[index].copy(
+                            status = if (itemOutcome.success) BatchItemStatus.DONE else BatchItemStatus.FAILED,
+                            outputPath = itemOutcome.displayPath,
+                            error = itemOutcome.error
+                        )
+                    }
+                    state.copy(
+                        batchEditState = state.batchEditState.copy(
+                            items = updatedItems,
+                            completedCount = completed,
+                            failedCount = failed
+                        )
+                    )
+                }
+            }
+
+            val summary = if (failed == 0) {
+                "Saved $completed of ${resetItems.size} photos to Pictures/PrismForge/"
+            } else {
+                "Saved $completed of ${resetItems.size} photos ($failed failed)."
+            }
+            _uiState.update { state ->
+                state.copy(
+                    batchEditState = state.batchEditState.copy(
+                        isRunning = false,
+                        summaryMessage = summary
+                    )
+                )
+            }
+        }
+    }
+
+    fun cancelBatchEdit() {
+        batchEditJob?.cancel()
+        _uiState.update { state ->
+            state.copy(
+                batchEditState = state.batchEditState.copy(
+                    isRunning = false,
+                    summaryMessage = "Batch cancelled (${state.batchEditState.completedCount} saved)."
+                )
+            )
+        }
+    }
+
     override fun onCleared() {
         previewJob?.cancel()
         settledPreviewJob?.cancel()
         tileProcessingJob?.cancel()
+        batchEditJob?.cancel()
         modelDownloadJob?.cancel()
         hfSearchJob?.cancel()
         embeddedLlmEngine.closeAsync()

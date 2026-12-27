@@ -26,12 +26,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.AutoAwesomeMotion
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -62,6 +64,7 @@ import com.prismforge.app.ui.theme.SurfaceHigh
 fun HomeScreen(
     recentPhotos: List<GalleryPhoto>,
     onPickFromGallery: () -> Unit,
+    onStartBatchEdit: () -> Unit,
     onOpenPhoto: (GalleryPhoto) -> Unit,
     onSeeAllClick: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -172,6 +175,28 @@ fun HomeScreen(
                             )
                         }
                     )
+
+                    OutlinedButton(
+                        onClick = onStartBatchEdit,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, CardBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AutoAwesomeMotion,
+                            contentDescription = null,
+                            tint = Primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Batch Edit Multiple",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = OnSurface
+                        )
+                    }
                 }
             }
 

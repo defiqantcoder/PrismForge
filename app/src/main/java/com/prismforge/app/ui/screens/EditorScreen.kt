@@ -309,36 +309,7 @@ fun EditorScreen(
                         params = uiState.editParams,
                         toggles = uiState.autoEnhanceToggles,
                         onStrengthChange = { v ->
-                            val ratio = v / 55f
-                            onParamChange { current ->
-                                if (v == 0) {
-                                    current.copy(
-                                        enhancementStrength = 0,
-                                        exposure = 0f,
-                                        highlights = 0,
-                                        shadows = 0,
-                                        contrast = 0,
-                                        clarity = 0,
-                                        warmth = 0,
-                                        dehaze = 0,
-                                        denoise = 0,
-                                        vibrance = 0
-                                    )
-                                } else {
-                                    current.copy(
-                                        enhancementStrength = v,
-                                        exposure = (EditParams.AutoEnhancePreset.exposure * ratio).coerceIn(0f, 1.0f),
-                                        highlights = (EditParams.AutoEnhancePreset.highlights * ratio).roundToInt().coerceIn(-60, 0),
-                                        shadows = (EditParams.AutoEnhancePreset.shadows * ratio).roundToInt().coerceIn(0, 60),
-                                        contrast = (EditParams.AutoEnhancePreset.contrast * ratio).roundToInt().coerceIn(0, 45),
-                                        clarity = (EditParams.AutoEnhancePreset.clarity * ratio).roundToInt().coerceIn(0, 45),
-                                        warmth = (EditParams.AutoEnhancePreset.warmth * ratio).roundToInt().coerceIn(0, 30),
-                                        dehaze = (EditParams.AutoEnhancePreset.dehaze * ratio).roundToInt().coerceIn(0, 50),
-                                        denoise = (EditParams.AutoEnhancePreset.denoise * ratio).roundToInt().coerceIn(0, 40),
-                                        vibrance = (EditParams.AutoEnhancePreset.vibrance * ratio).roundToInt().coerceIn(0, 40)
-                                    )
-                                }
-                            }
+                            onParamChange { current -> current.applyAutoEnhanceStrength(v) }
                         },
                         onCommitStep = onCommitStep,
                         onToggleFeature = onToggleAutoFeature,

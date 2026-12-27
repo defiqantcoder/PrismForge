@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AutoAwesomeMotion
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapVert
@@ -62,6 +63,7 @@ fun FullGalleryScreen(
     photos: List<GalleryPhoto>,
     onBack: () -> Unit,
     onOpenPhoto: (GalleryPhoto) -> Unit,
+    onOpenBatchEdit: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedFilter by remember { mutableStateOf(GalleryFilter.ALL) }
@@ -126,6 +128,13 @@ fun FullGalleryScreen(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 StatusPill(label = stringResource(R.string.on_device))
+                IconButton(onClick = onOpenBatchEdit) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoAwesomeMotion,
+                        contentDescription = "Batch edit photos",
+                        tint = Primary
+                    )
+                }
                 IconButton(onClick = { searchVisible = !searchVisible }) {
                     Icon(
                         imageVector = if (searchVisible) Icons.Outlined.Close else Icons.Outlined.Search,

@@ -79,7 +79,44 @@ data class EditParams(
         return "${formatEv(exposure)} EV • SH ${formatSigned(shadows)}"
     }
 
+    /**
+     * Applies an Auto Enhance strength (0..100) by scaling [AutoEnhancePreset],
+     * matching the editor slider behavior across screens and batch edits.
+     */
+    fun applyAutoEnhanceStrength(strength: Int): EditParams {
+        val clamped = strength.coerceIn(0, 100)
+        if (clamped == 0) {
+            return copy(
+                enhancementStrength = 0,
+                exposure = 0f,
+                highlights = 0,
+                shadows = 0,
+                contrast = 0,
+                clarity = 0,
+                warmth = 0,
+                dehaze = 0,
+                denoise = 0,
+                vibrance = 0
+            )
+        }
+        val ratio = clamped / AutoEnhancePreset.enhancementStrength.toFloat()
+        return copy(
+            enhancementStrength = clamped,
+            exposure = (AutoEnhancePreset.exposure * ratio).coerceIn(0f, 1.0f),
+            highlights = (AutoEnhancePreset.highlights * ratio).roundToInt().coerceIn(-60, 0),
+            shadows = (AutoEnhancePreset.shadows * ratio).roundToInt().coerceIn(0, 60),
+            contrast = (AutoEnhancePreset.contrast * ratio).roundToInt().coerceIn(0, 45),
+            clarity = (AutoEnhancePreset.clarity * ratio).roundToInt().coerceIn(0, 45),
+            warmth = (AutoEnhancePreset.warmth * ratio).roundToInt().coerceIn(0, 30),
+            dehaze = (AutoEnhancePreset.dehaze * ratio).roundToInt().coerceIn(0, 50),
+            denoise = (AutoEnhancePreset.denoise * ratio).roundToInt().coerceIn(0, 40),
+            vibrance = (AutoEnhancePreset.vibrance * ratio).roundToInt().coerceIn(0, 40)
+        )
+    }
+
     companion object {
+        const val STARTUP_AUTO_ENHANCE_STRENGTH = 75
+
         val Default = EditParams()
 
         /** Balanced offline preset approximating punchy Auto-Enhance without washing out shadows. */
@@ -95,6 +132,13 @@ data class EditParams(
             enhancementStrength = 55,
             vibrance = 14
         )
+
+        /** Default Auto Enhance parameters scaled to [strength] (0..100). */
+        fun autoEnhanceAtStrength(strength: Int = STARTUP_AUTO_ENHANCE_STRENGTH): EditParams =
+            Default.applyAutoEnhanceStrength(strength)
+
+        /** Initial Auto Enhance state used on app startup (75%). */
+        val StartupAutoEnhance = autoEnhanceAtStrength(STARTUP_AUTO_ENHANCE_STRENGTH)
 
         fun formatEv(value: Float): String {
             val rounded = (value * 100f).roundToInt() / 100f

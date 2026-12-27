@@ -56,4 +56,25 @@ class EditParamsTest {
         val params = EditParams(exposure = -0.5f, shadows = 12)
         assertEquals("-0.50 EV • SH +12", params.compactReadout())
     }
+
+    @Test
+    fun `startup auto enhance starts at 75 percent`() {
+        val startup = EditParams.StartupAutoEnhance
+        assertEquals(75, EditParams.STARTUP_AUTO_ENHANCE_STRENGTH)
+        assertEquals(75, startup.enhancementStrength)
+        assertEquals(startup, startup.clamped())
+        assertTrue(startup.shadows > EditParams.AutoEnhancePreset.shadows)
+        assertTrue(startup.dehaze > EditParams.AutoEnhancePreset.dehaze)
+    }
+
+    @Test
+    fun `applyAutoEnhanceStrength zero clears auto enhance fields`() {
+        val cleared = EditParams.StartupAutoEnhance.applyAutoEnhanceStrength(0)
+        assertEquals(0, cleared.enhancementStrength)
+        assertEquals(0f, cleared.exposure, 0.0001f)
+        assertEquals(0, cleared.shadows)
+        assertEquals(0, cleared.highlights)
+        assertEquals(0, cleared.dehaze)
+        assertEquals(0, cleared.denoise)
+    }
 }

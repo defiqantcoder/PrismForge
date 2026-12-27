@@ -20,6 +20,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.prismforge.app.ui.screens.AiPromptSheet
+import com.prismforge.app.ui.screens.BatchEditScreen
 import com.prismforge.app.ui.screens.EditorScreen
 import com.prismforge.app.ui.screens.ExportSheet
 import com.prismforge.app.ui.screens.FoldableEditorScreen
@@ -35,6 +36,7 @@ object Routes {
     const val HOME = "home"
     const val FULL_GALLERY = "full_gallery"
     const val EDITOR = "editor"
+    const val BATCH_EDIT = "batch_edit"
     const val UPSCALE = "upscale"
     const val SETTINGS = "settings"
 }
@@ -61,6 +63,26 @@ fun PrismForgeNavHost(
             }
             viewModel.loadPickedUri(uri)
             navController.navigate(Routes.EDITOR) {
+                launchSingleTop = true
+            }
+        }
+    }
+
+    // Multi-photo Android Photo Picker for Batch Edit
+    val batchPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            uris.forEach { uri ->
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+            }
+            viewModel.addBatchUris(uris)
+            navController.navigate(Routes.BATCH_EDIT) {
                 launchSingleTop = true
             }
         }
@@ -105,6 +127,11 @@ fun PrismForgeNavHost(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                         )
                     },
+                    onStartBatchEdit = {
+                        navController.navigate(Routes.BATCH_EDIT) {
+                            launchSingleTop = true
+                        }
+                    },
                     onOpenPhoto = { photo ->
                         viewModel.loadGalleryPhoto(photo)
                         navController.navigate(Routes.EDITOR) {
@@ -129,7 +156,39 @@ fun PrismForgeNavHost(
                         navController.navigate(Routes.EDITOR) {
                             launchSingleTop = true
                         }
+                    },
+                    onOpenBatchEdit = {
+                        navController.navigate(Routes.BATCH_EDIT) {
+                            launchSingleTop = true
+                        }
                     }
+                )
+            }
+
+            composable(Routes.BATCH_EDIT) {
+                BatchEditScreen(
+                    state = uiState.batchEditState,
+                    currentEditorParams = uiState.editParams,
+                    savedRecipes = uiState.savedRecipes,
+                    exportSettings = uiState.exportSettings,
+                    bypassClaheAndModels = uiState.bypassClaheAndModels,
+                    onBack = { navController.popBackStack() },
+                    onAddPhotos = {
+                        batchPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onRemoveItem = viewModel::removeBatchItem,
+                    onClearItems = viewModel::clearBatchItems,
+                    onModeChange = viewModel::setBatchEditMode,
+                    onAutoStrengthChange = viewModel::setBatchAutoEnhanceStrength,
+                    onSelectRecipe = viewModel::selectBatchRecipe,
+                    onToggleStageBypass = viewModel::toggleStageBypass,
+                    onFormatChange = viewModel::updateExportFormat,
+                    onQualityChange = viewModel::updateExportQuality,
+                    onStripExifChange = viewModel::toggleStripExif,
+                    onStartBatch = viewModel::runBatchEdit,
+                    onCancelBatch = viewModel::cancelBatchEdit
                 )
             }
 
