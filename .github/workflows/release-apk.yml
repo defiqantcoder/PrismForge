@@ -79,7 +79,7 @@ jobs:
           fi
 
       - name: Upload Release Artifacts to Workflow
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: prismforge-release-${{ steps.tag.outputs.name }}
           path: |
