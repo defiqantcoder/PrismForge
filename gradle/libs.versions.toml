@@ -17,7 +17,7 @@ junit = "4.13.2"
 orgJson = "20261213"
 
 # On-device native inference runtimes (Phase 4 — 16 KB page-aligned versions)
-onnxruntime = "1.22.0"
+onnxruntime = "1.32.0"
 litert = "2.4.1"
 litertLm = "0.20.1"
 
