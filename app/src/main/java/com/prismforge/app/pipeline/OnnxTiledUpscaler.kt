@@ -376,7 +376,6 @@ class OnnxSessionCache : Closeable {
     var lastError: String? = null
         private set
 
-    @Synchronized
     fun getOrCreate(modelFile: File, useNnapi: Boolean): OrtSession? {
         if (!modelFile.exists() || modelFile.length() <= 0L) return null
         val key = CacheKey(

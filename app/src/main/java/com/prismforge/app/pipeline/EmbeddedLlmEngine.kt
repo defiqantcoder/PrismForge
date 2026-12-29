@@ -13,6 +13,7 @@ import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
 import com.prismforge.app.data.EditParamsJsonParser
 import com.prismforge.app.model.EditParams
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import java.io.File
 import java.util.concurrent.Executors
@@ -166,6 +167,8 @@ class EmbeddedLlmEngine(
                                 contents = Contents.of(userMessage),
                                 thinkingConfig = ThinkingConfig(enableThinking = false)
                             )
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (_: Throwable) {
                             // Retry once without explicit ThinkingConfig for models/runtimes that don't accept it.
                             conv.sendMessage(Contents.of(userMessage))
@@ -202,6 +205,9 @@ class EmbeddedLlmEngine(
                             )
                         )
                     }
+                } catch (e: CancellationException) {
+                    deferred.cancel(e)
+                    throw e
                 } catch (t: Throwable) {
                     val msg = "LiteRT-LM inference failed: ${t.javaClass.simpleName}: ${t.message}"
                     Log.e(LOG_TAG, msg, t)
@@ -217,6 +223,8 @@ class EmbeddedLlmEngine(
                     )
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             val heuristic = LocalPromptHeuristics.interpret(prompt, currentParams)
             deferred.complete(
@@ -237,12 +245,13 @@ class EmbeddedLlmEngine(
      */
     fun invalidateAsync() {
         if (isClosed.get()) return
-        runCatching {
+        try {
             executor.execute {
                 resetResourcesLocked()
                 lastErrorMessage = null
                 activeBackendLabel = if (hasInstalledModel()) "CPU" else "Heuristics"
             }
+        } catch (_: Throwable) {
         }
     }
 
@@ -327,7 +336,7 @@ class EmbeddedLlmEngine(
         loadedFilePath = null
         loadedLastModified = 0L
         if (eng != null) {
-            runCatching { eng.close() }
+            try { eng.close() } catch (_: Throwable) {}
         }
     }
 

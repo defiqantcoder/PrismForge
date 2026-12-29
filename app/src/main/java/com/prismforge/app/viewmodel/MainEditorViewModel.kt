@@ -185,7 +185,6 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         onTelemetry = { telemetry -> applyEnhanceTelemetry(telemetry) }
     )
     private var fullResUpscaled: Bitmap? = null
-    private var upscaledFromOriginal: Boolean = false
     private var interactivePreviewBase: Bitmap? = null
     private val undoStack = ArrayDeque<EditParams>()
     private val redoStack = ArrayDeque<EditParams>()
@@ -240,15 +239,21 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
 
         // Observe persisted DataStore preferences immediately on cold start.
         viewModelScope.launch {
+            var isFirstEmission = true
             preferencesRepository.preferencesFlow.collect { prefs ->
                 _uiState.update { state ->
+                    val updatedEngineStatus = if (isFirstEmission) {
+                        computeBaselineEngineStatus(prefs.gpuAccelerationEnabled, state.bypassClaheAndModels)
+                    } else {
+                        state.activeEngineStatus.copy(
+                            hardwareLabel = if (prefs.gpuAccelerationEnabled) "GPU" else "CPU"
+                        )
+                    }
                     state.copy(
                         gpuAccelerationEnabled = prefs.gpuAccelerationEnabled,
                         tiledInferenceEnabled = prefs.tiledInferenceEnabled,
                         previewUnfoldedLayout = prefs.previewUnfoldedLayout,
-                        activeEngineStatus = state.activeEngineStatus.copy(
-                            hardwareLabel = if (prefs.gpuAccelerationEnabled) "GPU" else "CPU"
-                        ),
+                        activeEngineStatus = updatedEngineStatus,
                         exportSettings = state.exportSettings.copy(
                             format = prefs.lastExportFormat,
                             quality = prefs.lastExportQuality,
@@ -257,6 +262,7 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                         )
                     )
                 }
+                isFirstEmission = false
             }
         }
 
@@ -304,7 +310,6 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
 
             activePhotoId = photoId
             fullResUpscaled = null
-            upscaledFromOriginal = false
             interactivePreviewBase = bitmap?.let { capBitmapEdge(it, INTERACTIVE_PREVIEW_EDGE_PX) }
             withContext(Dispatchers.IO) {
                 historyStore.upsertRecentPhoto(
@@ -373,7 +378,6 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
 
             activePhotoId = photo.id
             fullResUpscaled = null
-            upscaledFromOriginal = false
             interactivePreviewBase = bitmap?.let { capBitmapEdge(it, INTERACTIVE_PREVIEW_EDGE_PX) }
             val metadata = PhotoMetadata(
                 fileName = photo.fileName,
@@ -625,10 +629,8 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 withContext(Dispatchers.IO) { recipeStore.loadCubeLut(fileName) }
             }
             activeCubeLut = loadedLut
-            val lutInfo = if (loadedLut != null && recipe.lutFileName != null) {
-                SavedLutInfo(recipe.lutFileName, loadedLut.title, loadedLut.size)
-            } else {
-                null
+            val lutInfo = recipe.lutFileName?.let { fileName ->
+                loadedLut?.let { SavedLutInfo(fileName, it.title, it.size) }
             }
             addSnapshot(
                 title = "Recipe: ${recipe.name}",
@@ -1018,7 +1020,6 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 sharpen = (prev.sharpen + 18).coerceAtMost(100)
             )
             fullResUpscaled = tiledResult
-            upscaledFromOriginal = true
             val previewBase = capBitmapEdge(tiledResult, MAX_PREVIEW_EDGE_PX)
             val previewCopy = withContext(Dispatchers.Default) {
                 runFullPreviewPass(previewBase, boosted, updateDuration = true)
@@ -1214,17 +1215,13 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
                 return@launch
             }
 
-            val rendered = if (usingUpscaled && !upscaledFromOriginal) {
-                applyActiveLutIfSet(baseBitmap)
-            } else {
-                withContext(Dispatchers.Default) {
-                    val base = if (state.bypassClaheAndModels) {
-                        fallbackMatrixEnhancer.enhance(baseBitmap, state.editParams)
-                    } else {
-                        colorEnhancer.enhance(baseBitmap, state.editParams)
-                    }
-                    applyActiveLutIfSet(base)
+            val rendered = withContext(Dispatchers.Default) {
+                val base = if (state.bypassClaheAndModels) {
+                    fallbackMatrixEnhancer.enhance(baseBitmap, state.editParams)
+                } else {
+                    colorEnhancer.enhance(baseBitmap, state.editParams)
                 }
+                applyActiveLutIfSet(base)
             }
             val result = ExportManager.saveToDevice(
                 context = context,
@@ -2294,8 +2291,10 @@ class MainEditorViewModel(application: Application) : AndroidViewModel(applicati
         embeddedLlmEngine.closeAsync()
         onnxSessionCache.close()
         zeroDceRunner.close()
+        val orig = _uiState.value.originalPreview
+        fullResUpscaled?.takeIf { !it.isRecycled && it !== orig }?.recycle()
         fullResUpscaled = null
-        upscaledFromOriginal = false
+        interactivePreviewBase?.takeIf { !it.isRecycled && it !== orig }?.recycle()
         interactivePreviewBase = null
         super.onCleared()
     }

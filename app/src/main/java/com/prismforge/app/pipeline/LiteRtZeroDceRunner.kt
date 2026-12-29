@@ -44,6 +44,7 @@ class LiteRtZeroDceRunner(
      */
     @Synchronized
     fun estimateCurveAlpha(source: Bitmap): Float? {
+        if (source.isRecycled) return null
         lastError = null
         val modelFile = LocalModelRegistry.resolvePrivateModelFile(context, MODEL_FILE) ?: return null
         val useGpu = useHardwareAccelerationProvider()
@@ -117,8 +118,8 @@ class LiteRtZeroDceRunner(
                     cm.run(inBuffers, outBuffers, 0)
                     outBuffers.first().readFloat()
                 } finally {
-                    inBuffers.forEach { runCatching { it.close() } }
-                    outBuffers.forEach { runCatching { it.close() } }
+                    inBuffers.forEach { try { it.close() } catch (_: Throwable) {} }
+                    outBuffers.forEach { try { it.close() } catch (_: Throwable) {} }
                 }
             } catch (_: Throwable) {
                 // Fall back to Interpreter if CompiledModel GPU run throws.

@@ -59,53 +59,56 @@ object ExportManager {
             // Write to temporary file first so ExifInterface can strip metadata reliably.
             val cacheDir = File(context.cacheDir, "exports").apply { mkdirs() }
             val tempFile = File(cacheDir, outFileName)
-            FileOutputStream(tempFile).use { fos ->
-                bitmap.compress(settings.format.toCompressFormat(), settings.quality, fos)
-            }
+            try {
+                FileOutputStream(tempFile).use { fos ->
+                    bitmap.compress(settings.format.toCompressFormat(), settings.quality, fos)
+                }
 
-            if (settings.stripExif && (settings.format == ExportFormat.JPEG || settings.format == ExportFormat.WEBP)) {
-                ExifUtils.stripExifInPlace(tempFile)
-            }
+                if (settings.stripExif && (settings.format == ExportFormat.JPEG || settings.format == ExportFormat.WEBP)) {
+                    ExifUtils.stripExifInPlace(tempFile)
+                }
 
-            val resolver = context.contentResolver
-            val contentValues = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, outFileName)
-                put(MediaStore.Images.Media.MIME_TYPE, settings.format.mimeType)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(
-                        MediaStore.Images.Media.RELATIVE_PATH,
-                        "${Environment.DIRECTORY_PICTURES}/PrismForge"
+                val resolver = context.contentResolver
+                val contentValues = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, outFileName)
+                    put(MediaStore.Images.Media.MIME_TYPE, settings.format.mimeType)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        put(
+                            MediaStore.Images.Media.RELATIVE_PATH,
+                            "${Environment.DIRECTORY_PICTURES}/PrismForge"
+                        )
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                }
+
+                val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
+                    ?: return@withContext ExportResult(
+                        success = false,
+                        error = "Could not create MediaStore entry."
                     )
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
-            }
 
-            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
-                ?: return@withContext ExportResult(
-                    success = false,
-                    error = "Could not create MediaStore entry."
+                resolver.openOutputStream(uri)?.use { out ->
+                    tempFile.inputStream().use { input -> input.copyTo(out) }
+                }
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val doneValues = ContentValues().apply {
+                        put(MediaStore.Images.Media.IS_PENDING, 0)
+                    }
+                    resolver.update(uri, doneValues, null, null)
+                }
+
+                val sizeBytes = tempFile.length()
+
+                ExportResult(
+                    success = true,
+                    outputUri = uri,
+                    displayPath = "Pictures/PrismForge/$outFileName",
+                    bytesWritten = sizeBytes
                 )
-
-            resolver.openOutputStream(uri)?.use { out ->
-                tempFile.inputStream().use { input -> input.copyTo(out) }
+            } finally {
+                tempFile.delete()
             }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val doneValues = ContentValues().apply {
-                    put(MediaStore.Images.Media.IS_PENDING, 0)
-                }
-                resolver.update(uri, doneValues, null, null)
-            }
-
-            val sizeBytes = tempFile.length()
-            tempFile.delete()
-
-            ExportResult(
-                success = true,
-                outputUri = uri,
-                displayPath = "Pictures/PrismForge/$outFileName",
-                bytesWritten = sizeBytes
-            )
         } catch (e: Exception) {
             ExportResult(
                 success = false,

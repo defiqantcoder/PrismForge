@@ -3,6 +3,7 @@ package com.prismforge.app.pipeline
 import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -39,7 +40,7 @@ class OnnxNafnetDenoiser(
         val session = sessionCache.getOrCreate(modelFile, useHardwareAccelerationProvider())
             ?: return@withContext null
 
-        runCatching {
+        try {
             val denoisedFull = TileProcessor.processTiled(
                 source = source,
                 scaleFactor = 1,
@@ -56,7 +57,11 @@ class OnnxNafnetDenoiser(
                 if (blended !== denoisedFull) denoisedFull.recycle()
                 blended
             }
-        }.getOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     /**
@@ -122,6 +127,8 @@ class OnnxNafnetDenoiser(
                 if (blended !== out) out.recycle()
                 blended
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             lastError = "NAFNet inference failed: ${t.javaClass.simpleName}: ${t.message}"
             null
